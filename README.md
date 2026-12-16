@@ -1,0 +1,91 @@
+# PixelMart Server
+
+Multi-vendor digital product marketplace REST API built with **Express 5 (ESM)**, **MongoDB / Mongoose**, **Better Auth**, **JWT + RBAC**, **Stripe Checkout & Webhooks**, **Private R2/S3 Storage**, and **AI Asset Recommendations**.
+
+---
+
+## Tech Stack
+
+- **Runtime:** Node.js >= 20 (`"type": "module"`)
+- **Framework:** Express 5 (`src/app.js` / `src/server.js` / `api/index.js` for Vercel)
+- **Database:** MongoDB + Mongoose (`src/db/indexes.js` for 28 managed indexes)
+- **Auth & RBAC:** Better Auth (`/api/auth/*`) + HS256 Access JWT (`/api/v1/*`) + `buyer` / `seller` / `admin` guards
+- **Payments:** Stripe Checkout Sessions + raw-body signature-verified webhooks + idempotency + refunds (90% seller / 10% platform)
+- **Storage & Delivery:** Cloudflare R2 / S3-compatible private uploads (`aws4fetch`) with local private-disk fallback + short-lived signed download JWTs
+- **Validation & Security:** Zod schemas, Helmet, CORS allowlist, per-route rate limiting, Pino structured logging
+- **Testing:** Vitest + Supertest + `mongodb-memory-server` (replica set)
+
+---
+
+## Quick Start
+
+### 1. Install dependencies
+```bash
+npm install
+```
+
+### 2. Configure environment
+```bash
+cp .env.example .env
+```
+Fill in `.env` (generate secrets with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
+See `.env.example` for all supported variables:
+- **Core:** `NODE_ENV`, `PORT`, `LOG_LEVEL`, `CLIENT_ORIGIN`
+- **MongoDB:** `MONGO_URI`, `MONGODB_DB_NAME`
+- **Auth:** `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `JWT_ACCESS_SECRET`, `JWT_ACCESS_TTL`, `JWT_DOWNLOAD_SECRET`, `JWT_DOWNLOAD_TTL`
+- **Rate Limits:** `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX`, `CHECKOUT_RATE_LIMIT_MAX`, `AI_RATE_LIMIT_MAX`
+- **Private Storage:** `STORAGE_PROVIDER` (`local` or `s3`), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE`, `LOCAL_UPLOAD_DIR`
+- **Stripe:** `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`
+- **AI Recommendations:** `AI_PROVIDER` (`keyword` | `embedding` | `llm`), `AI_API_KEY`, `AI_API_BASE_URL`, `AI_MODEL`, `AI_TIMEOUT_MS`
+
+### 3. Create indexes & seed demo data
+```bash
+npm run db:indexes
+npm run seed        # or: npm run seed:reset
+```
+Demo accounts (password `Demo@1234`):
+- Admin: `admin@pixelmart.dev`
+- Sellers: `seller@pixelmart.dev`, `seller2@pixelmart.dev`
+- Buyer: `buyer@pixelmart.dev`
+
+### 4. Run the server
+```bash
+npm run dev         # development with nodemon
+npm start           # production
+```
+
+### 5. Local Stripe webhook forwarding
+```bash
+stripe listen --forward-to http://localhost:4000/api/v1/payments/webhook
+```
+Copy the printed `whsec_...` signing secret into `STRIPE_WEBHOOK_SECRET` in `.env`.
+
+### 6. Run tests
+```bash
+npm test
+```
+
+---
+
+## API Overview
+
+- **System:** `GET /`, `GET /health`
+- **Better Auth:** `/api/auth/*` (`sign-up/email`, `sign-in/email`, `sign-out`, `get-session`)
+- **Auth Wrapper (`/api/v1/auth`):** `POST /register`, `POST /login`, `POST /logout`, `POST /refresh`, `GET /me`, `PATCH /me`
+- **Seller Applications (`/api/v1/seller-applications`):** `POST /`, `GET /me`, `GET /`, `GET /:id`, `POST /:id/approve`, `POST /:id/reject`
+- **Categories:** `GET /api/v1/categories`, Admin `POST|PATCH|DELETE /api/v1/admin/categories`
+- **Public Products (`/api/v1/products`):** `GET /`, `GET /featured`, `GET /trending`, `GET /:id/preview`, `GET /:id/reviews`, `POST /:id/reviews`, `GET /:slug`
+- **Seller Catalog & Uploads:** `/api/v1/seller/products/*`, `POST /api/v1/seller/uploads`, `POST /api/v1/seller/uploads/presign`
+- **Orders & Seller Fulfillment:** `/api/v1/orders/*`, `/api/v1/seller/orders/*`
+- **Payments & Webhooks:** `POST /api/v1/payments/checkout`, `POST /api/v1/payments/webhook`, `GET /api/v1/payments/:id`, `POST /api/v1/admin/payments/:id/refund`
+- **Downloads:** `GET /api/v1/downloads`, `POST /api/v1/downloads/:orderId/:itemId`, `GET /download/:token`
+- **Reviews:** `GET /api/v1/reviews/mine`, `PATCH|DELETE /api/v1/reviews/:id`, `POST /api/v1/reviews/:id/reply`, Admin `GET /api/v1/admin/reviews`, `POST /api/v1/admin/reviews/:id/hide`
+- **Dashboards & Stats:** `GET /api/v1/dashboard/buyer`, `GET /api/v1/dashboard/seller`, `GET /api/v1/dashboard/admin`, `GET /api/v1/admin/stats`
+- **Recommendations:** `GET /api/v1/recommendations/ai`, `GET /api/v1/recommendations/related/:productId`, `GET /api/v1/recommendations/for-you`
+
+---
+
+## Vercel Deployment
+
+- Entrypoint: `api/index.js` + `vercel.json` (rewrites `/(.*)` → `/api`).
+- Ensure all required environment variables from `.env.example` are configured in Vercel Project Settings, and allow Vercel's IP access (`0.0.0.0/0`) in MongoDB Atlas Network Access.
