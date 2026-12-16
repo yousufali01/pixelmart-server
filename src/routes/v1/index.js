@@ -5,12 +5,19 @@ import adminRouter from './admin.js';
 import categoriesRouter from './categories.js';
 import productsRouter from './products.js';
 import sellerProductsRouter from './sellerProducts.js';
+import uploadsRouter from './uploads.js';
+import ordersRouter from './orders.js';
+import sellerOrdersRouter from './sellerOrders.js';
+import paymentsRouter from './payments.js';
+import downloadsRouter from './downloads.js';
 
 /**
  * Versioned business API router (API_SPECIFICATION.md).
  * Mount resource routers here as phases land:
- *   auth ✓, seller-applications ✓, admin ✓, categories ✓, products ✓, seller/products ✓,
- *   orders, payments, downloads, reviews, dashboards, recommendations.
+ *   auth ✓, seller-applications ✓, admin ✓, categories ✓, products ✓,
+ *   seller/products ✓, seller/uploads ✓, orders ✓, seller/orders ✓,
+ *   payments ✓, downloads ✓,
+ *   reviews, dashboards, recommendations.
  */
 const router = Router();
 
@@ -20,5 +27,10 @@ router.use('/admin', adminRouter);
 router.use('/categories', categoriesRouter);
 router.use('/products', productsRouter);
 router.use('/seller/products', sellerProductsRouter);
+router.use('/seller/uploads', uploadsRouter);
+router.use('/orders', ordersRouter);
+router.use('/seller/orders', sellerOrdersRouter);
+router.use('/payments', paymentsRouter);
+router.use('/downloads', downloadsRouter);
 
 export default router;

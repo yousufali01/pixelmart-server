@@ -1,0 +1,244 @@
+import crypto from 'node:crypto';
+import mongoose from 'mongoose';
+import { Order } from '../models/Order.js';
+import { Product } from '../models/Product.js';
+import { User } from '../models/User.js';
+import { ApiError } from '../utils/ApiError.js';
+import { getPagination, buildMeta } from '../utils/pagination.js';
+
+function generateOrderNumber() {
+  const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `PM-${date}-${rand}`;
+}
+
+/** Strip private storageKey from order items before returning on API responses. */
+export function sanitizeOrder(doc) {
+  return {
+    id: String(doc._id),
+    orderNumber: doc.orderNumber,
+    buyerId: String(doc.buyerId),
+    items: (doc.items || []).map((item) => ({
+      id: String(item._id),
+      productId: String(item.productId),
+      sellerId: String(item.sellerId),
+      title: item.title,
+      slug: item.slug,
+      thumbnailUrl: item.thumbnailUrl ?? '',
+      unitPrice: item.unitPrice,
+      quantity: item.quantity,
+      lineTotal: item.lineTotal,
+      platformFee: item.platformFee,
+      sellerShare: item.sellerShare,
+      files: (item.fileKeys || []).map(({ fileName, sizeBytes, mimeType }) => ({
+        fileName,
+        sizeBytes,
+        mimeType: mimeType || 'application/octet-stream',
+      })),
+      status: item.status,
+    })),
+    subtotal: doc.subtotal,
+    platformFee: doc.platformFee,
+    sellerNet: doc.sellerNet,
+    total: doc.total,
+    currency: doc.currency ?? 'USD',
+    status: doc.status,
+    paymentId: doc.paymentId ? String(doc.paymentId) : null,
+    downloads: (doc.downloads || []).map((d) => ({
+      itemId: String(d.itemId),
+      productId: String(d.productId),
+      maxDownloads: d.maxDownloads,
+      usedCount: d.usedCount,
+      lastDownloadedAt: d.lastDownloadedAt ?? null,
+      revoked: Boolean(d.revoked),
+    })),
+    billingDetails: doc.billingDetails ?? { name: '', email: '', country: '' },
+    paidAt: doc.paidAt ?? null,
+    createdAt: doc.createdAt ?? null,
+    updatedAt: doc.updatedAt ?? null,
+  };
+}
+
+/**
+ * Create a pending order strictly from server-side Product prices.
+ * Client-supplied prices, totals, fees, or statuses are ignored.
+ * Split: 10% platform commission, 90% seller earnings (cents-rounded).
+ */
+export async function createOrder({ buyerId, items, billingDetails }) {
+  const merged = new Map();
+  for (const item of items) {
+    if (!mongoose.isValidObjectId(item.productId)) {
+      throw ApiError.badRequest(`Invalid productId "${item.productId}"`);
+    }
+    const prev = merged.get(item.productId) || 0;
+    const nextQty = prev + item.quantity;
+    if (nextQty > 10) {
+      throw ApiError.badRequest('Quantity per product cannot exceed 10');
+    }
+    merged.set(item.productId, nextQty);
+  }
+
+  const productIds = [...merged.keys()].map((id) => new mongoose.Types.ObjectId(id));
+  const products = await Product.find({ _id: { $in: productIds }, status: 'approved' }).lean();
+
+  if (products.length !== productIds.length) {
+    throw ApiError.badRequest('One or more requested products are unavailable or not approved');
+  }
+
+  const productById = new Map(products.map((p) => [String(p._id), p]));
+
+  let subtotalCents = 0;
+  let platformFeeCentsTotal = 0;
+  let sellerNetCentsTotal = 0;
+  const orderItems = [];
+
+  for (const [productId, quantity] of merged.entries()) {
+    const product = productById.get(productId);
+    if (String(product.sellerId) === String(buyerId)) {
+      throw ApiError.badRequest('You cannot purchase your own product');
+    }
+
+    const effectivePrice =
+      product.salePrice !== null && product.salePrice !== undefined ? product.salePrice : product.price;
+    const unitPriceCents = Math.round(effectivePrice * 100);
+    const lineTotalCents = unitPriceCents * quantity;
+    const platformFeeCents = Math.round(lineTotalCents * 0.1);
+    const sellerShareCents = lineTotalCents - platformFeeCents;
+
+    subtotalCents += lineTotalCents;
+    platformFeeCentsTotal += platformFeeCents;
+    sellerNetCentsTotal += sellerShareCents;
+
+    orderItems.push({
+      productId: product._id,
+      sellerId: product.sellerId,
+      title: product.title,
+      slug: product.slug,
+      thumbnailUrl: product.thumbnailUrl ?? '',
+      unitPrice: unitPriceCents / 100,
+      quantity,
+      lineTotal: lineTotalCents / 100,
+      platformFee: platformFeeCents / 100,
+      sellerShare: sellerShareCents / 100,
+      fileKeys: (product.files || []).map((f) => ({
+        fileName: f.fileName,
+        storageKey: f.storageKey,
+        sizeBytes: f.sizeBytes,
+        mimeType: f.mimeType || 'application/octet-stream',
+      })),
+      status: 'pending',
+    });
+  }
+
+  const buyer = await User.findById(buyerId, 'name email').lean();
+  const billing = {
+    name: billingDetails?.name || buyer?.name || '',
+    email: billingDetails?.email || buyer?.email || '',
+    country: billingDetails?.country || '',
+  };
+
+  const [created] = await Order.create([
+    {
+      orderNumber: generateOrderNumber(),
+      buyerId: new mongoose.Types.ObjectId(buyerId),
+      items: orderItems,
+      subtotal: subtotalCents / 100,
+      platformFee: platformFeeCentsTotal / 100,
+      sellerNet: sellerNetCentsTotal / 100,
+      total: subtotalCents / 100,
+      currency: 'USD',
+      status: 'pending',
+      billingDetails: billing,
+    },
+  ]);
+
+  return sanitizeOrder(created.toObject());
+}
+
+export async function getRawOrderById(id) {
+  if (!mongoose.isValidObjectId(id)) return null;
+  return Order.findById(id).lean();
+}
+
+export async function getOrderById(id) {
+  const order = await getRawOrderById(id);
+  if (!order) throw ApiError.notFound('Order not found');
+  return sanitizeOrder(order);
+}
+
+export async function listBuyerOrders(buyerId, query = {}) {
+  const filter = { buyerId: new mongoose.Types.ObjectId(buyerId) };
+  if (query.status) filter.status = query.status;
+
+  const pagination = getPagination(query);
+  const [items, total] = await Promise.all([
+    Order.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
+    Order.countDocuments(filter),
+  ]);
+  return { items: items.map(sanitizeOrder), meta: buildMeta(total, pagination) };
+}
+
+/** Seller orders: only orders with seller's items, projecting strictly that seller's items. */
+export async function listSellerOrders(sellerId, query = {}) {
+  const sellerObjId = new mongoose.Types.ObjectId(sellerId);
+  const filter = { 'items.sellerId': sellerObjId };
+  if (query.status) filter.status = query.status;
+
+  const pagination = getPagination(query);
+  const [orders, total] = await Promise.all([
+    Order.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
+    Order.countDocuments(filter),
+  ]);
+
+  const items = orders.map((order) => {
+    const clean = sanitizeOrder(order);
+    const ownItems = clean.items.filter((i) => i.sellerId === String(sellerId));
+    const sellerGrossCents = ownItems.reduce((sum, i) => sum + Math.round(i.lineTotal * 100), 0);
+    const sellerFeeCents = ownItems.reduce((sum, i) => sum + Math.round(i.platformFee * 100), 0);
+    const sellerNetCents = ownItems.reduce((sum, i) => sum + Math.round(i.sellerShare * 100), 0);
+    return {
+      id: clean.id,
+      orderNumber: clean.orderNumber,
+      buyerId: clean.buyerId,
+      status: clean.status,
+      items: ownItems,
+      sellerGross: sellerGrossCents / 100,
+      platformFee: sellerFeeCents / 100,
+      sellerNet: sellerNetCents / 100,
+      paidAt: clean.paidAt,
+      createdAt: clean.createdAt,
+    };
+  });
+
+  return { items, meta: buildMeta(total, pagination) };
+}
+
+/** Seller marks their own paid item as fulfilled. */
+export async function fulfillSellerOrderItem({ orderId, itemId, sellerId, isAdmin = false }) {
+  if (!mongoose.isValidObjectId(orderId) || !mongoose.isValidObjectId(itemId)) {
+    throw ApiError.notFound('Order or item not found');
+  }
+
+  const order = await Order.findById(orderId).lean();
+  if (!order) throw ApiError.notFound('Order not found');
+  if (order.status !== 'paid') {
+    throw ApiError.conflict(`Cannot fulfill item on an order with status "${order.status}"`);
+  }
+
+  const item = (order.items || []).find((i) => String(i._id) === String(itemId));
+  if (!item) throw ApiError.notFound('Order item not found');
+  if (!isAdmin && String(item.sellerId) !== String(sellerId)) {
+    throw ApiError.forbidden('You do not own this order item');
+  }
+  if (item.status !== 'paid') {
+    throw ApiError.conflict(`Item is already ${item.status}`);
+  }
+
+  const updated = await Order.findOneAndUpdate(
+    { _id: order._id, 'items._id': item._id },
+    { $set: { 'items.$.status': 'fulfilled' } },
+    { returnDocument: 'after' },
+  ).lean();
+
+  return sanitizeOrder(updated);
+}

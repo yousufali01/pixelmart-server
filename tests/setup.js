@@ -17,4 +17,5 @@ process.env.CLIENT_ORIGIN = 'http://localhost:5173,http://localhost:3000';
 process.env.RATE_LIMIT_WINDOW_MS = '900000';
 process.env.RATE_LIMIT_MAX = '1000'; // shared /api bucket — auth suites make many calls
 process.env.AUTH_RATE_LIMIT_MAX = '10000'; // register/login limiter must not throttle tests
+process.env.CHECKOUT_RATE_LIMIT_MAX = '10000';
 process.env.MONGODB_DB_NAME = 'pixelmart_test';

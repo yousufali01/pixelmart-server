@@ -4,8 +4,9 @@ import { requireAuth, requireRole } from '../../auth/guards.js';
 import * as adminUserController from '../../controllers/adminUserController.js';
 import * as categoryController from '../../controllers/categoryController.js';
 import * as productController from '../../controllers/productController.js';
+import * as paymentController from '../../controllers/paymentController.js';
 
-/** /api/v1/admin — admin-only management endpoints (API_SPECIFICATION.md §2, §3, §11). */
+/** /api/v1/admin — admin-only management endpoints (API_SPECIFICATION.md §2, §3, §6, §11). */
 const router = Router();
 
 router.use(requireAuth, requireRole('admin'));
@@ -27,5 +28,8 @@ router.post('/products/:id/approve', asyncHandler(productController.approveAdmin
 router.post('/products/:id/reject', asyncHandler(productController.rejectAdmin));
 router.post('/products/:id/archive', asyncHandler(productController.archiveAdmin));
 router.patch('/products/:id/feature', asyncHandler(productController.featureAdmin));
+
+// Payments & refunds
+router.post('/payments/:id/refund', asyncHandler(paymentController.refund));
 
 export default router;

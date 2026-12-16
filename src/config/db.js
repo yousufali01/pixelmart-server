@@ -20,6 +20,7 @@ function bindConnectionListeners() {
  * @param {{ timeoutMS?: number }} [options]
  */
 export async function connectDB(uri = env.MONGO_URI, { timeoutMS = 5000 } = {}) {
+  if (mongoose.connection.readyState === 1) return mongoose.connection;
   mongoose.set('strictQuery', true);
   bindConnectionListeners();
   const options = { serverSelectionTimeoutMS: timeoutMS };

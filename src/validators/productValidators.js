@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isSafeStorageKey } from '../services/storageService.js';
 
 const urlOrEmpty = z
   .union([z.url('Must be a valid URL'), z.literal('')])
@@ -8,7 +9,12 @@ const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 export const productFileSchema = z.object({
   fileName: z.string().trim().min(1, 'File name is required').max(255),
-  storageKey: z.string().trim().min(1, 'Storage key is required').max(500),
+  storageKey: z
+    .string()
+    .trim()
+    .min(1, 'Storage key is required')
+    .max(500)
+    .refine(isSafeStorageKey, 'Storage key contains invalid path characters'),
   sizeBytes: z.number().int().min(0, 'File size cannot be negative').max(10 * 1024 * 1024 * 1024),
   mimeType: z.string().trim().min(1).max(120).default('application/octet-stream'),
 });

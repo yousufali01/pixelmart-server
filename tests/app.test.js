@@ -6,7 +6,21 @@ import { createApiLimiter } from '../src/middlewares/rateLimit.js';
 
 const app = createApp();
 
-describe('GET /health', () => {
+describe('GET / & GET /health', () => {
+  it('returns 200 API metadata at GET /', async () => {
+    const res = await request(app).get('/');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      success: true,
+      data: {
+        name: 'PixelMart API',
+        status: 'ok',
+        health: '/health',
+        api: '/api/v1',
+      },
+    });
+  });
+
   it('reports degraded (503) with a stable envelope when MongoDB is down', async () => {
     const res = await request(app).get('/health');
     expect(res.status).toBe(503);

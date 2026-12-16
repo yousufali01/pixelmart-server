@@ -7,6 +7,8 @@ import { requestLogger } from './middlewares/requestLogger.js';
 import { apiLimiter } from './middlewares/rateLimit.js';
 import { notFound } from './middlewares/notFound.js';
 import { errorHandler } from './middlewares/errorHandler.js';
+import { asyncHandler } from './utils/asyncHandler.js';
+import * as downloadController from './controllers/downloadController.js';
 import healthRouter from './routes/health.js';
 import v1Router from './routes/v1/index.js';
 
@@ -40,10 +42,26 @@ export function createApp() {
   app.use('/api', apiLimiter);
   app.all('/api/auth/{*any}', createAuthHandler()); // Better Auth (sign-up/in/out, get-session…)
 
+  // Stripe webhook requires the unparsed raw Buffer for signature verification.
+  app.use('/api/v1/payments/webhook', express.raw({ type: 'application/json', limit: '1mb' }));
+
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
+  app.get('/', (_req, res) => {
+    res.status(200).json({
+      success: true,
+      data: {
+        name: 'PixelMart API',
+        status: 'ok',
+        health: '/health',
+        api: '/api/v1',
+      },
+    });
+  });
+
   app.use('/health', healthRouter);
+  app.get('/download/:token', asyncHandler(downloadController.deliver));
   app.use('/api/v1', v1Router);
 
   app.use(notFound);

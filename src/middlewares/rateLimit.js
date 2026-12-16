@@ -34,5 +34,17 @@ export function createAuthLimiter({ windowMs = 60_000, limit = env.AUTH_RATE_LIM
   });
 }
 
+/** Stricter limiter for checkout (API_SPECIFICATION.md: checkout 10/min, env CHECKOUT_RATE_LIMIT_MAX). */
+export function createCheckoutLimiter({ windowMs = 60_000, limit = env.CHECKOUT_RATE_LIMIT_MAX } = {}) {
+  return rateLimit({
+    windowMs,
+    limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: RATE_LIMIT_BODY,
+    handler: sendRateLimit,
+  });
+}
+
 /** Shared instance used by createApp(). */
 export const apiLimiter = createApiLimiter();

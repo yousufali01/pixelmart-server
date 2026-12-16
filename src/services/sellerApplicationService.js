@@ -4,32 +4,9 @@ import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
 import { getPagination, buildMeta } from '../utils/pagination.js';
 import { slugify } from '../utils/slug.js';
-import { logger } from '../utils/logger.js';
+import { runTransaction } from '../utils/transaction.js';
 
 export { slugify };
-
-/**
- * Run `operations(session)` in a MongoDB transaction when the topology allows
- * it (Atlas/replica set). A standalone mongod rejects transaction numbers —
- * fall back to sequential writes so local dev still works; the fallback is
- * pre-checked (see approveApplication) to keep it consistent.
- */
-async function runTransaction(operations) {
-  const session = await mongoose.startSession();
-  try {
-    await session.withTransaction(() => operations(session));
-    return;
-  } catch (err) {
-    const unsupported =
-      err?.code === 20 ||
-      /Transaction numbers are only allowed|does not support transactions/i.test(err?.message || '');
-    if (!unsupported) throw err;
-    logger.warn('MongoDB transactions unavailable (standalone) — running approval sequentially');
-    await operations(null);
-  } finally {
-    await session.endSession();
-  }
-}
 
 /**
  * Create a pending application. Buyer-only, one open application at a time,

@@ -51,6 +51,21 @@ const envSchema = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
   // Stricter bucket for POST /v1/auth/register|login (API_SPECIFICATION.md: auth 5/min)
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
+  // Stricter bucket for POST /v1/payments/checkout (API_SPECIFICATION.md: checkout 10/min)
+  CHECKOUT_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+
+  // Private storage (Cloudflare R2 / S3-compatible or local private disk fallback)
+  STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),
+  S3_ENDPOINT: z.string().default(''),
+  S3_REGION: z.string().default('auto'),
+  S3_BUCKET: z.string().default(''),
+  S3_ACCESS_KEY_ID: z.string().default(''),
+  S3_SECRET_ACCESS_KEY: z.string().default(''),
+  S3_FORCE_PATH_STYLE: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  LOCAL_UPLOAD_DIR: z.string().min(1).default('uploads'),
 
   // Stripe — optional until Phase 4; config/stripe.js asserts them at payment init
   STRIPE_SECRET_KEY: z.string().default(''),

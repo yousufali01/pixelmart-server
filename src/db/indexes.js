@@ -55,9 +55,17 @@ export const INDEX_SPECS = {
     { keys: { status: 1 }, options: { name: 'idx_order_status' } },
   ],
   payments: [
-    { keys: { stripeCheckoutSessionId: 1 }, options: { unique: true, name: 'uniq_stripe_session' } },
+    {
+      keys: { stripeCheckoutSessionId: 1 },
+      options: {
+        unique: true,
+        name: 'uniq_stripe_session',
+        partialFilterExpression: { stripeCheckoutSessionId: { $type: 'string' } },
+      },
+    },
     { keys: { orderId: 1 }, options: { name: 'idx_payment_order' } },
     { keys: { status: 1 }, options: { name: 'idx_payment_status' } },
+    { keys: { stripeEventIds: 1 }, options: { name: 'idx_payment_event_ids' } },
   ],
   reviews: [
     // one review per purchased item (DATABASE_SCHEMA.md §6)
