@@ -31,6 +31,8 @@ const envSchema = z.object({
     .refine((v) => /^mongodb(\+srv)?:\/\//.test(v), {
       message: 'must start with mongodb:// or mongodb+srv://',
     }),
+  // Database name override — wins over the URI path; defaults to 'pixelmart'
+  MONGODB_DB_NAME: z.string().min(1).optional(),
 
   // Auth (Better Auth identity + JWT authorization — BACKEND_ARCHITECTURE.md §3)
   BETTER_AUTH_SECRET: z.string().min(16, { message: 'must be at least 16 characters' }),
@@ -47,6 +49,8 @@ const envSchema = z.object({
   // Rate limiting (/api router — BACKEND_ARCHITECTURE.md §8)
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900000),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
+  // Stricter bucket for POST /v1/auth/register|login (API_SPECIFICATION.md: auth 5/min)
+  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
 
   // Stripe — optional until Phase 4; config/stripe.js asserts them at payment init
   STRIPE_SECRET_KEY: z.string().default(''),

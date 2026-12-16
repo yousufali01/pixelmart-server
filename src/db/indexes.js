@@ -67,15 +67,44 @@ export const INDEX_SPECS = {
 
 /**
  * Create every index in INDEX_SPECS (idempotent).
+ *
+ * Better Auth's adapter auto-creates its own indexes (e.g. `users_email_uidx`
+ * on users.email) — same key pattern, different name. MongoDB rejects a second
+ * index with the same keys, so existing key patterns are skipped here (and an
+ * index-name conflict is tolerated as a last resort). Either order works:
+ * adapter-first or ensureIndexes-first.
  * @param {import('mongodb').Db} [db] native driver Db (defaults to the live mongoose connection)
  */
 export async function ensureIndexes(db = mongoose.connection.db) {
   if (!db) throw new Error('ensureIndexes: database not connected — call connectDB() first');
   const results = [];
   for (const [collectionName, specs] of Object.entries(INDEX_SPECS)) {
+    const collection = db.collection(collectionName);
+    // A collection that does not exist yet has no indexes (listIndexes → code 26)
+    let existing = [];
+    try {
+      existing = await collection.indexes();
+    } catch (err) {
+      if (err?.code !== 26 && !/does not exist/i.test(err?.message || '')) throw err;
+    }
+    const existingKeys = new Set(existing.map((index) => JSON.stringify(index.key)));
+
     for (const { keys, options } of specs) {
-      const indexName = await db.collection(collectionName).createIndex(keys, options);
-      results.push({ collection: collectionName, index: indexName });
+      if (existingKeys.has(JSON.stringify(keys))) {
+        results.push({ collection: collectionName, index: options.name, skipped: 'key pattern already indexed' });
+        continue;
+      }
+      try {
+        const indexName = await collection.createIndex(keys, options);
+        results.push({ collection: collectionName, index: indexName });
+      } catch (err) {
+        // Equivalent index created concurrently (e.g. by the Better Auth adapter)
+        if (err?.code === 85 || /already exists with a different name/i.test(err?.message || '')) {
+          results.push({ collection: collectionName, index: options.name, skipped: 'equivalent index exists' });
+          continue;
+        }
+        throw err;
+      }
     }
   }
   logger.info({ count: results.length }, 'Database indexes ensured');

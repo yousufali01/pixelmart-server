@@ -4,10 +4,12 @@
  * ⚠ Shape follows the PROPOSED schema in DATABASE_SCHEMA.md (Set 1 flag) —
  * it is not the official assignment schema; adjust once Phase 0 resolves it.
  *
- * Demo accounts intentionally have NO password credentials yet: Better Auth
- * credential seeding lands in Phase 2 (auth). Roles/profiles exist now so
- * frontend dashboards and later phases can develop against real data.
+ * Demo accounts share the password below so the client's "Demo Accounts"
+ * dropdown can log in through Better Auth (credential accounts are seeded by
+ * src/seeds/seed.js using better-auth's own hashPassword). Roles/profiles exist
+ * so frontend dashboards can develop against real data.
  */
+export const DEMO_PASSWORD = 'Demo@1234';
 
 export const CATEGORIES = [
   { name: 'UI Kits & Figma', slug: 'ui-kits-figma', description: 'Design systems and Figma component libraries.' },

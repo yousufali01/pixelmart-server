@@ -14,13 +14,17 @@ function bindConnectionListeners() {
 
 /**
  * Connect to MongoDB (fail-fast unless called from the dev-degraded boot path).
+ * When MONGODB_DB_NAME is set it wins over the URI path — the same resolution
+ * Better Auth uses (src/auth/betterAuth.js) so both layers share one database.
  * @param {string} [uri] defaults to validated env.MONGO_URI
  * @param {{ timeoutMS?: number }} [options]
  */
 export async function connectDB(uri = env.MONGO_URI, { timeoutMS = 5000 } = {}) {
   mongoose.set('strictQuery', true);
   bindConnectionListeners();
-  const instance = await mongoose.connect(uri, { serverSelectionTimeoutMS: timeoutMS });
+  const options = { serverSelectionTimeoutMS: timeoutMS };
+  if (env.MONGODB_DB_NAME) options.dbName = env.MONGODB_DB_NAME;
+  const instance = await mongoose.connect(uri, options);
   logger.info({ database: instance.connection.name }, 'MongoDB connected');
   return instance.connection;
 }

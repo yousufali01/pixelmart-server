@@ -22,8 +22,8 @@ export function createApiLimiter({ windowMs = env.RATE_LIMIT_WINDOW_MS, limit = 
   });
 }
 
-/** Stricter limiter for auth/sign-in & sensitive endpoints (mounted from Phase 2). */
-export function createAuthLimiter({ windowMs = 60_000, limit = 10 } = {}) {
+/** Stricter limiter for register/login (API_SPECIFICATION.md: auth 5/min, env AUTH_RATE_LIMIT_MAX). */
+export function createAuthLimiter({ windowMs = 60_000, limit = env.AUTH_RATE_LIMIT_MAX } = {}) {
   return rateLimit({
     windowMs,
     limit,

@@ -2,6 +2,7 @@ import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
 import { env } from './config/env.js';
+import { createAuthHandler } from './auth/betterAuth.js';
 import { requestLogger } from './middlewares/requestLogger.js';
 import { apiLimiter } from './middlewares/rateLimit.js';
 import { notFound } from './middlewares/notFound.js';
@@ -18,8 +19,13 @@ function corsOrigin(origin, callback) {
 
 /**
  * Express app assembly — no listen(), no DB connection (src/server.js owns both).
- * Pipeline: helmet → cors → body parsers → request log → /api rate limit
- *           → routes → 404 → centralized error handler.
+ * Pipeline: helmet → cors → request log → /api rate limit
+ *           → Better Auth handler (BEFORE body parsing — official requirement:
+ *             body parsers consume the stream Better Auth reads)
+ *           → body parsers → routes → 404 → centralized error handler.
+ *
+ * Call AFTER initAuth() so the auth handler is real; in degraded boot it mounts
+ * a 503 fallback instead and the app still serves /health.
  */
 export function createApp() {
   const app = express();
@@ -29,11 +35,14 @@ export function createApp() {
 
   app.use(helmet());
   app.use(cors({ origin: corsOrigin, credentials: true, optionsSuccessStatus: 200 }));
-  app.use(express.json({ limit: '1mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
   app.use(requestLogger);
 
   app.use('/api', apiLimiter);
+  app.all('/api/auth/{*any}', createAuthHandler()); // Better Auth (sign-up/in/out, get-session…)
+
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
   app.use('/health', healthRouter);
   app.use('/api/v1', v1Router);
 
