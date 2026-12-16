@@ -53,6 +53,7 @@ export const INDEX_SPECS = {
     { keys: { buyerId: 1, createdAt: -1 }, options: { name: 'idx_order_buyer' } },
     { keys: { 'items.sellerId': 1 }, options: { name: 'idx_order_seller' } }, // seller dashboards
     { keys: { status: 1 }, options: { name: 'idx_order_status' } },
+    { keys: { status: 1, paidAt: -1 }, options: { name: 'idx_order_status_paid_at' } },
   ],
   payments: [
     {
@@ -72,6 +73,7 @@ export const INDEX_SPECS = {
     { keys: { productId: 1, buyerId: 1, orderId: 1 }, options: { unique: true, name: 'uniq_review_per_purchase' } },
     { keys: { productId: 1, status: 1, createdAt: -1 }, options: { name: 'idx_review_product' } },
     { keys: { buyerId: 1 }, options: { name: 'idx_review_buyer' } },
+    { keys: { status: 1, createdAt: -1 }, options: { name: 'idx_review_status' } },
   ],
 };
 

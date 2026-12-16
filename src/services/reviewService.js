@@ -1,0 +1,312 @@
+import mongoose from 'mongoose';
+import { Order } from '../models/Order.js';
+import { Product } from '../models/Product.js';
+import { Review } from '../models/Review.js';
+import { User } from '../models/User.js';
+import { ApiError } from '../utils/ApiError.js';
+import { getPagination, buildMeta } from '../utils/pagination.js';
+
+const REVIEW_SORT_MAP = {
+  newest: { createdAt: -1, _id: -1 },
+  highest: { rating: -1, createdAt: -1 },
+  lowest: { rating: 1, createdAt: -1 },
+};
+
+export function sanitizeReview(doc, { buyerMap, productMap } = {}) {
+  const buyer = buyerMap?.get(String(doc.buyerId));
+  const product = productMap?.get(String(doc.productId));
+  const result = {
+    id: String(doc._id),
+    productId: String(doc.productId),
+    buyerId: String(doc.buyerId),
+    orderId: String(doc.orderId),
+    rating: doc.rating,
+    title: doc.title ?? '',
+    comment: doc.comment,
+    reply: doc.reply
+      ? {
+          text: doc.reply.text,
+          by: String(doc.reply.by),
+          at: doc.reply.at,
+        }
+      : null,
+    status: doc.status,
+    createdAt: doc.createdAt ?? null,
+    updatedAt: doc.updatedAt ?? null,
+  };
+  if (buyer) {
+    result.buyer = { id: String(buyer._id), name: buyer.name, image: buyer.image ?? null };
+  }
+  if (product) {
+    result.product = {
+      id: String(product._id),
+      title: product.title,
+      slug: product.slug,
+      thumbnailUrl: product.thumbnailUrl ?? '',
+    };
+  }
+  return result;
+}
+
+async function hydrateReviews(docs, { includeBuyer = true, includeProduct = false } = {}) {
+  if (docs.length === 0) return [];
+  const buyerIds = includeBuyer ? [...new Set(docs.map((d) => String(d.buyerId)))] : [];
+  const productIds = includeProduct ? [...new Set(docs.map((d) => String(d.productId)))] : [];
+
+  const [buyers, products] = await Promise.all([
+    buyerIds.length > 0
+      ? User.find({ _id: { $in: buyerIds.map((id) => new mongoose.Types.ObjectId(id)) } }, 'name image').lean()
+      : [],
+    productIds.length > 0
+      ? Product.find(
+          { _id: { $in: productIds.map((id) => new mongoose.Types.ObjectId(id)) } },
+          'title slug thumbnailUrl',
+        ).lean()
+      : [],
+  ]);
+
+  const buyerMap = new Map(buyers.map((b) => [String(b._id), b]));
+  const productMap = new Map(products.map((p) => [String(p._id), p]));
+  return docs.map((d) => sanitizeReview(d, { buyerMap, productMap }));
+}
+
+/** Recompute `products.rating.{avg,count}` from published reviews via aggregation. */
+export async function syncProductRating(productId) {
+  const prodObjId = new mongoose.Types.ObjectId(productId);
+  const [agg] = await Review.aggregate([
+    { $match: { productId: prodObjId, status: 'published' } },
+    { $group: { _id: null, avg: { $avg: '$rating' }, count: { $sum: 1 } } },
+  ]);
+
+  const avg = agg ? Math.round(agg.avg * 100) / 100 : 0;
+  const count = agg ? agg.count : 0;
+
+  await Product.updateOne({ _id: prodObjId }, { $set: { rating: { avg, count } } });
+  return { avg, count };
+}
+
+export async function getRawReviewById(id) {
+  if (!mongoose.isValidObjectId(id)) return null;
+  return Review.findById(id).lean();
+}
+
+/** Public published reviews for an approved product, paginated + rating summary. */
+export async function listProductReviews(productId, query = {}) {
+  if (!mongoose.isValidObjectId(productId)) throw ApiError.notFound('Product not found');
+  const product = await Product.findOne({ _id: productId, status: 'approved' }).lean();
+  if (!product) throw ApiError.notFound('Product not found');
+
+  const prodObjId = new mongoose.Types.ObjectId(productId);
+  const filter = { productId: prodObjId, status: 'published' };
+  const pagination = getPagination(query);
+  const sort = REVIEW_SORT_MAP[query.sort] || REVIEW_SORT_MAP.newest;
+
+  const [docs, total] = await Promise.all([
+    Review.find(filter).sort(sort).skip(pagination.skip).limit(pagination.limit).lean(),
+    Review.countDocuments(filter),
+  ]);
+
+  const items = await hydrateReviews(docs, { includeBuyer: true });
+  return { items, meta: buildMeta(total, pagination) };
+}
+
+/**
+ * Create a verified-purchase review.
+ * - Requires an approved product (cannot review own product).
+ * - Requires a paid/fulfilled Order owned by `buyerId` containing `productId`.
+ * - Prevents duplicate reviews per purchase (`409 Conflict`).
+ */
+export async function createReview({ productId, buyerId, data }) {
+  if (!mongoose.isValidObjectId(productId)) throw ApiError.notFound('Product not found');
+  const product = await Product.findOne({ _id: productId, status: 'approved' }).lean();
+  if (!product) throw ApiError.notFound('Product not found');
+
+  if (String(product.sellerId) === String(buyerId)) {
+    throw ApiError.forbidden('You cannot review your own product');
+  }
+
+  const buyerObjId = new mongoose.Types.ObjectId(buyerId);
+  const prodObjId = new mongoose.Types.ObjectId(productId);
+
+  let targetOrderId = null;
+
+  if (data.orderId) {
+    if (!mongoose.isValidObjectId(data.orderId)) {
+      throw ApiError.badRequest('Invalid orderId');
+    }
+    const order = await Order.findOne({
+      _id: new mongoose.Types.ObjectId(data.orderId),
+      buyerId: buyerObjId,
+      status: { $in: ['paid', 'fulfilled'] },
+      'items.productId': prodObjId,
+    }).lean();
+
+    if (!order) {
+      throw ApiError.forbidden('Verified paid purchase of this product is required to review');
+    }
+    targetOrderId = order._id;
+  } else {
+    const paidOrders = await Order.find({
+      buyerId: buyerObjId,
+      status: { $in: ['paid', 'fulfilled'] },
+      'items.productId': prodObjId,
+    })
+      .sort({ paidAt: -1, createdAt: -1 })
+      .select('_id')
+      .lean();
+
+    if (paidOrders.length === 0) {
+      throw ApiError.forbidden('Verified paid purchase of this product is required to review');
+    }
+
+    const existingReviews = await Review.find({
+      productId: prodObjId,
+      buyerId: buyerObjId,
+    })
+      .select('orderId')
+      .lean();
+
+    const reviewedOrderIds = new Set(existingReviews.map((r) => String(r.orderId)));
+    const unreviewed = paidOrders.find((o) => !reviewedOrderIds.has(String(o._id)));
+    if (!unreviewed) {
+      throw ApiError.conflict('You have already reviewed this purchase');
+    }
+    targetOrderId = unreviewed._id;
+  }
+
+  const duplicate = await Review.exists({
+    productId: prodObjId,
+    buyerId: buyerObjId,
+    orderId: targetOrderId,
+  });
+  if (duplicate) {
+    throw ApiError.conflict('You have already reviewed this purchase');
+  }
+
+  const [created] = await Review.create([
+    {
+      productId: prodObjId,
+      buyerId: buyerObjId,
+      orderId: targetOrderId,
+      rating: data.rating,
+      title: data.title ?? '',
+      comment: data.comment,
+      status: 'published',
+    },
+  ]);
+
+  await syncProductRating(prodObjId);
+  const [hydrated] = await hydrateReviews([created.toObject()], { includeBuyer: true, includeProduct: true });
+  return hydrated;
+}
+
+/** Buyer's own reviews, paginated. */
+export async function listMyReviews(buyerId, query = {}) {
+  const filter = { buyerId: new mongoose.Types.ObjectId(buyerId) };
+  const pagination = getPagination(query);
+
+  const [docs, total] = await Promise.all([
+    Review.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
+    Review.countDocuments(filter),
+  ]);
+
+  const items = await hydrateReviews(docs, { includeBuyer: false, includeProduct: true });
+  return { items, meta: buildMeta(total, pagination) };
+}
+
+/** Author updates their own review and recomputes product rating. */
+export async function updateReview({ id, data }) {
+  const existing = await getRawReviewById(id);
+  if (!existing) throw ApiError.notFound('Review not found');
+
+  const update = {};
+  if (data.rating !== undefined) update.rating = data.rating;
+  if (data.title !== undefined) update.title = data.title;
+  if (data.comment !== undefined) update.comment = data.comment;
+
+  const updated = await Review.findByIdAndUpdate(
+    existing._id,
+    { $set: update },
+    { returnDocument: 'after', runValidators: true },
+  ).lean();
+
+  await syncProductRating(existing.productId);
+  const [hydrated] = await hydrateReviews([updated], { includeBuyer: true, includeProduct: true });
+  return hydrated;
+}
+
+/** Author or admin deletes a review and recomputes product rating. */
+export async function deleteReview(id) {
+  const existing = await getRawReviewById(id);
+  if (!existing) throw ApiError.notFound('Review not found');
+
+  await Review.deleteOne({ _id: existing._id });
+  await syncProductRating(existing.productId);
+  return { deleted: true, id: String(existing._id) };
+}
+
+/** Product owner (or admin) replies to a review on their product. */
+export async function replyToReview({ id, callerId, isAdmin = false, text }) {
+  const existing = await getRawReviewById(id);
+  if (!existing) throw ApiError.notFound('Review not found');
+
+  const product = await Product.findById(existing.productId, 'sellerId').lean();
+  if (!product) throw ApiError.notFound('Product not found');
+  if (!isAdmin && String(product.sellerId) !== String(callerId)) {
+    throw ApiError.forbidden('You do not own the product for this review');
+  }
+
+  const updated = await Review.findByIdAndUpdate(
+    existing._id,
+    {
+      $set: {
+        reply: {
+          text,
+          by: new mongoose.Types.ObjectId(callerId),
+          at: new Date(),
+        },
+      },
+    },
+    { returnDocument: 'after' },
+  ).lean();
+
+  const [hydrated] = await hydrateReviews([updated], { includeBuyer: true, includeProduct: true });
+  return hydrated;
+}
+
+/** Admin moderation queue for reviews. */
+export async function listAdminReviews(query = {}) {
+  const filter = {};
+  if (query.status) filter.status = query.status;
+  if (query.productId) {
+    if (!mongoose.isValidObjectId(query.productId)) {
+      return { items: [], meta: buildMeta(0, getPagination(query)) };
+    }
+    filter.productId = new mongoose.Types.ObjectId(query.productId);
+  }
+
+  const pagination = getPagination(query);
+  const [docs, total] = await Promise.all([
+    Review.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
+    Review.countDocuments(filter),
+  ]);
+
+  const items = await hydrateReviews(docs, { includeBuyer: true, includeProduct: true });
+  return { items, meta: buildMeta(total, pagination) };
+}
+
+/** Admin hides or republishes a review and recomputes product rating. */
+export async function moderateReviewStatus({ id, status = 'hidden' }) {
+  const existing = await getRawReviewById(id);
+  if (!existing) throw ApiError.notFound('Review not found');
+
+  const updated = await Review.findByIdAndUpdate(
+    existing._id,
+    { $set: { status } },
+    { returnDocument: 'after' },
+  ).lean();
+
+  await syncProductRating(existing.productId);
+  const [hydrated] = await hydrateReviews([updated], { includeBuyer: true, includeProduct: true });
+  return hydrated;
+}

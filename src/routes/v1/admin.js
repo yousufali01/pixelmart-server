@@ -5,8 +5,10 @@ import * as adminUserController from '../../controllers/adminUserController.js';
 import * as categoryController from '../../controllers/categoryController.js';
 import * as productController from '../../controllers/productController.js';
 import * as paymentController from '../../controllers/paymentController.js';
+import * as reviewController from '../../controllers/reviewController.js';
+import * as dashboardController from '../../controllers/dashboardController.js';
 
-/** /api/v1/admin — admin-only management endpoints (API_SPECIFICATION.md §2, §3, §6, §11). */
+/** /api/v1/admin — admin-only management endpoints (API_SPECIFICATION.md §2, §3, §6, §8, §11). */
 const router = Router();
 
 router.use(requireAuth, requireRole('admin'));
@@ -31,5 +33,12 @@ router.patch('/products/:id/feature', asyncHandler(productController.featureAdmi
 
 // Payments & refunds
 router.post('/payments/:id/refund', asyncHandler(paymentController.refund));
+
+// Reviews moderation
+router.get('/reviews', asyncHandler(reviewController.listAdmin));
+router.post('/reviews/:id/hide', asyncHandler(reviewController.hideAdmin));
+
+// Platform stats
+router.get('/stats', asyncHandler(dashboardController.adminStats));
 
 export default router;

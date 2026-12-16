@@ -1,0 +1,446 @@
+import mongoose from 'mongoose';
+import { Order } from '../models/Order.js';
+import { Payment } from '../models/Payment.js';
+import { Product } from '../models/Product.js';
+import { Review } from '../models/Review.js';
+import { SellerApplication } from '../models/SellerApplication.js';
+import { User } from '../models/User.js';
+import { sanitizeOrder } from './orderService.js';
+
+function roundMoney(value) {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
+
+/**
+ * Buyer Dashboard — live MongoDB aggregation over orders, download entitlements,
+ * and reviews for `buyerId`.
+ */
+export async function getBuyerDashboard(buyerId) {
+  const buyerObjId = new mongoose.Types.ObjectId(buyerId);
+
+  const [orderStats, recentOrdersDocs, reviewsCount] = await Promise.all([
+    Order.aggregate([
+      { $match: { buyerId: buyerObjId } },
+      {
+        $facet: {
+          byStatus: [
+            {
+              $group: {
+                _id: '$status',
+                count: { $sum: 1 },
+                totalAmount: { $sum: '$total' },
+              },
+            },
+          ],
+          activeDownloads: [
+            { $match: { status: { $in: ['paid', 'fulfilled'] } } },
+            { $unwind: '$downloads' },
+            { $match: { 'downloads.revoked': false } },
+            { $count: 'count' },
+          ],
+        },
+      },
+    ]),
+    Order.find({ buyerId: buyerObjId }).sort({ createdAt: -1, _id: -1 }).limit(5).lean(),
+    Review.countDocuments({ buyerId: buyerObjId }),
+  ]);
+
+  const facet = orderStats[0] || { byStatus: [], activeDownloads: [] };
+  const statusMap = new Map(facet.byStatus.map((row) => [row._id, row]));
+
+  const paidRow = statusMap.get('paid') || { count: 0, totalAmount: 0 };
+  const pendingRow = statusMap.get('pending') || { count: 0, totalAmount: 0 };
+  const refundedRow = statusMap.get('refunded') || { count: 0, totalAmount: 0 };
+  const totalOrdersAll = facet.byStatus.reduce((sum, r) => sum + r.count, 0);
+
+  return {
+    ordersCount: paidRow.count,
+    totalOrdersAll,
+    pendingOrdersCount: pendingRow.count,
+    refundedOrdersCount: refundedRow.count,
+    totalSpent: roundMoney(paidRow.totalAmount),
+    activeDownloadsCount: facet.activeDownloads[0]?.count ?? 0,
+    reviewsCount,
+    recentOrders: recentOrdersDocs.map(sanitizeOrder),
+  };
+}
+
+/**
+ * Seller Dashboard — live MongoDB aggregation for 90% net earnings, sales trend,
+ * top products, product status breakdown, review summary, and store profile.
+ */
+export async function getSellerDashboard(sellerId, { days = 30 } = {}) {
+  const sellerObjId = new mongoose.Types.ObjectId(sellerId);
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+  const [orderAgg, productAgg, sellerUser] = await Promise.all([
+    Order.aggregate([
+      { $match: { 'items.sellerId': sellerObjId, status: { $in: ['paid', 'fulfilled'] } } },
+      { $unwind: '$items' },
+      { $match: { 'items.sellerId': sellerObjId } },
+      {
+        $facet: {
+          totals: [
+            {
+              $group: {
+                _id: null,
+                gross: { $sum: '$items.lineTotal' },
+                platformFee: { $sum: '$items.platformFee' },
+                netEarnings: { $sum: '$items.sellerShare' },
+                unitsSold: { $sum: '$items.quantity' },
+                orderIds: { $addToSet: '$_id' },
+              },
+            },
+          ],
+          salesTrend: [
+            { $match: { $expr: { $gte: [{ $ifNull: ['$paidAt', '$createdAt'] }, since] } } },
+            {
+              $group: {
+                _id: {
+                  $dateToString: {
+                    format: '%Y-%m-%d',
+                    date: { $ifNull: ['$paidAt', '$createdAt'] },
+                  },
+                },
+                gross: { $sum: '$items.lineTotal' },
+                netEarnings: { $sum: '$items.sellerShare' },
+                unitsSold: { $sum: '$items.quantity' },
+              },
+            },
+            { $sort: { _id: 1 } },
+          ],
+          topProducts: [
+            {
+              $group: {
+                _id: '$items.productId',
+                title: { $first: '$items.title' },
+                slug: { $first: '$items.slug' },
+                gross: { $sum: '$items.lineTotal' },
+                netEarnings: { $sum: '$items.sellerShare' },
+                unitsSold: { $sum: '$items.quantity' },
+              },
+            },
+            { $sort: { netEarnings: -1, unitsSold: -1 } },
+            { $limit: 5 },
+          ],
+        },
+      },
+    ]),
+    Product.aggregate([
+      { $match: { sellerId: sellerObjId } },
+      {
+        $group: {
+          _id: '$status',
+          count: { $sum: 1 },
+          views: { $sum: '$stats.viewCount' },
+        },
+      },
+    ]),
+    User.findById(sellerObjId, 'name email status sellerProfile').lean(),
+  ]);
+
+  const sellerProductIds = await Product.find({ sellerId: sellerObjId }).distinct('_id');
+  const [reviewAgg] = sellerProductIds.length
+    ? await Review.aggregate([
+        { $match: { productId: { $in: sellerProductIds }, status: 'published' } },
+        {
+          $group: {
+            _id: null,
+            totalReviews: { $sum: 1 },
+            avgRating: { $avg: '$rating' },
+            pendingReplies: {
+              $sum: { $cond: [{ $eq: ['$reply', null] }, 1, 0] },
+            },
+          },
+        },
+      ])
+    : [];
+
+  const facet = orderAgg[0] || { totals: [], salesTrend: [], topProducts: [] };
+  const totals = facet.totals[0] || { gross: 0, platformFee: 0, netEarnings: 0, unitsSold: 0, orderIds: [] };
+
+  const productsByStatus = { draft: 0, pending_review: 0, approved: 0, rejected: 0, archived: 0 };
+  let totalViews = 0;
+  let totalProducts = 0;
+  for (const row of productAgg) {
+    if (row._id in productsByStatus) productsByStatus[row._id] = row.count;
+    totalViews += row.views || 0;
+    totalProducts += row.count;
+  }
+
+  const parsedProfile =
+    typeof sellerUser?.sellerProfile === 'string'
+      ? JSON.parse(sellerUser.sellerProfile)
+      : sellerUser?.sellerProfile ?? null;
+
+  return {
+    revenue: {
+      gross: roundMoney(totals.gross),
+      platformFee: roundMoney(totals.platformFee),
+      netEarnings: roundMoney(totals.netEarnings),
+    },
+    unitsSold: totals.unitsSold,
+    ordersCount: totals.orderIds.length,
+    salesTrend: facet.salesTrend.map((d) => ({
+      date: d._id,
+      gross: roundMoney(d.gross),
+      netEarnings: roundMoney(d.netEarnings),
+      unitsSold: d.unitsSold,
+    })),
+    topProducts: facet.topProducts.map((p) => ({
+      productId: String(p._id),
+      title: p.title,
+      slug: p.slug,
+      gross: roundMoney(p.gross),
+      netEarnings: roundMoney(p.netEarnings),
+      unitsSold: p.unitsSold,
+    })),
+    products: {
+      total: totalProducts,
+      totalViews,
+      byStatus: productsByStatus,
+    },
+    reviews: {
+      total: reviewAgg?.totalReviews ?? 0,
+      avgRating: reviewAgg ? Math.round(reviewAgg.avgRating * 100) / 100 : 0,
+      pendingReplies: reviewAgg?.pendingReplies ?? 0,
+    },
+    storeStatus: {
+      accountStatus: sellerUser?.status ?? 'active',
+      sellerProfile: parsedProfile,
+    },
+  };
+}
+
+/**
+ * Admin Dashboard — live MongoDB aggregations across users, products, orders,
+ * payments, seller applications, and reviews.
+ */
+export async function getAdminDashboard() {
+  const [userAgg, productAgg, orderAgg, paymentAgg, pendingApps, hiddenReviews] = await Promise.all([
+    User.aggregate([
+      {
+        $facet: {
+          byRole: [{ $group: { _id: '$role', count: { $sum: 1 } } }],
+          byStatus: [{ $group: { _id: '$status', count: { $sum: 1 } } }],
+        },
+      },
+    ]),
+    Product.aggregate([
+      {
+        $facet: {
+          byStatus: [{ $group: { _id: '$status', count: { $sum: 1 } } }],
+          featured: [{ $match: { isFeatured: true, status: 'approved' } }, { $count: 'count' }],
+        },
+      },
+    ]),
+    Order.aggregate([
+      {
+        $facet: {
+          byStatus: [
+            {
+              $group: {
+                _id: '$status',
+                count: { $sum: 1 },
+                total: { $sum: '$total' },
+                platformFee: { $sum: '$platformFee' },
+                sellerNet: { $sum: '$sellerNet' },
+              },
+            },
+          ],
+          topSellers: [
+            { $match: { status: { $in: ['paid', 'fulfilled'] } } },
+            { $unwind: '$items' },
+            {
+              $group: {
+                _id: '$items.sellerId',
+                gross: { $sum: '$items.lineTotal' },
+                netEarnings: { $sum: '$items.sellerShare' },
+                unitsSold: { $sum: '$items.quantity' },
+              },
+            },
+            { $sort: { gross: -1 } },
+            { $limit: 5 },
+          ],
+        },
+      },
+    ]),
+    Payment.aggregate([
+      {
+        $group: {
+          _id: '$status',
+          count: { $sum: 1 },
+          amount: { $sum: '$amount' },
+          commission: { $sum: '$commission' },
+          refundedAmount: { $sum: { $ifNull: ['$refund.amount', 0] } },
+        },
+      },
+    ]),
+    SellerApplication.countDocuments({ status: 'pending' }),
+    Review.countDocuments({ status: 'hidden' }),
+  ]);
+
+  const usersFacet = userAgg[0] || { byRole: [], byStatus: [] };
+  const usersByRole = { buyer: 0, seller: 0, admin: 0 };
+  for (const r of usersFacet.byRole) {
+    if (r._id in usersByRole) usersByRole[r._id] = r.count;
+  }
+  const usersByStatus = { active: 0, suspended: 0 };
+  for (const s of usersFacet.byStatus) {
+    if (s._id in usersByStatus) usersByStatus[s._id] = s.count;
+  }
+  const totalUsers = Object.values(usersByRole).reduce((a, b) => a + b, 0);
+
+  const productsFacet = productAgg[0] || { byStatus: [], featured: [] };
+  const productsByStatus = { draft: 0, pending_review: 0, approved: 0, rejected: 0, archived: 0 };
+  for (const p of productsFacet.byStatus) {
+    if (p._id in productsByStatus) productsByStatus[p._id] = p.count;
+  }
+  const totalProducts = Object.values(productsByStatus).reduce((a, b) => a + b, 0);
+
+  const ordersFacet = orderAgg[0] || { byStatus: [], topSellers: [] };
+  const ordersByStatus = {};
+  let totalOrders = 0;
+  let gmv = 0;
+  let platformCommission = 0;
+  let sellerNet = 0;
+  for (const o of ordersFacet.byStatus) {
+    ordersByStatus[o._id] = o.count;
+    totalOrders += o.count;
+    if (o._id === 'paid' || o._id === 'fulfilled') {
+      gmv += o.total;
+      platformCommission += o.platformFee;
+      sellerNet += o.sellerNet;
+    }
+  }
+
+  const paymentsByStatus = {};
+  let totalPayments = 0;
+  let succeededVolume = 0;
+  let refundedVolume = 0;
+  let commissionTotal = 0;
+  for (const p of paymentAgg) {
+    paymentsByStatus[p._id] = p.count;
+    totalPayments += p.count;
+    if (p._id === 'succeeded') {
+      succeededVolume += p.amount;
+      commissionTotal += p.commission;
+    }
+    refundedVolume += p.refundedAmount || 0;
+  }
+
+  // Hydrate top sellers
+  const topSellerIds = ordersFacet.topSellers.map((s) => s._id);
+  const sellerUsers = topSellerIds.length
+    ? await User.find({ _id: { $in: topSellerIds } }, 'name email sellerProfile').lean()
+    : [];
+  const sellerMap = new Map(sellerUsers.map((u) => [String(u._id), u]));
+
+  const topSellers = ordersFacet.topSellers.map((s) => {
+    const u = sellerMap.get(String(s._id));
+    const profile = typeof u?.sellerProfile === 'string' ? JSON.parse(u.sellerProfile) : u?.sellerProfile;
+    return {
+      sellerId: String(s._id),
+      name: u?.name ?? 'Unknown Seller',
+      shopName: profile?.shopName ?? u?.name ?? 'Unknown Shop',
+      gross: roundMoney(s.gross),
+      netEarnings: roundMoney(s.netEarnings),
+      unitsSold: s.unitsSold,
+    };
+  });
+
+  return {
+    users: {
+      total: totalUsers,
+      byRole: usersByRole,
+      byStatus: usersByStatus,
+    },
+    products: {
+      total: totalProducts,
+      featured: productsFacet.featured[0]?.count ?? 0,
+      byStatus: productsByStatus,
+    },
+    orders: {
+      total: totalOrders,
+      byStatus: ordersByStatus,
+      gmv: roundMoney(gmv),
+      platformCommission: roundMoney(platformCommission),
+      sellerNet: roundMoney(sellerNet),
+    },
+    payments: {
+      total: totalPayments,
+      byStatus: paymentsByStatus,
+      succeededVolume: roundMoney(succeededVolume),
+      refundedVolume: roundMoney(refundedVolume),
+      commissionTotal: roundMoney(commissionTotal),
+    },
+    pendingQueues: {
+      sellerApplications: pendingApps,
+      productsPendingReview: productsByStatus.pending_review,
+      hiddenReviews,
+    },
+    topSellers,
+  };
+}
+
+/** Time-ranged admin KPIs (`GET /v1/admin/stats`). */
+export async function getAdminStats({ days = 30, from, to } = {}) {
+  const endDate = to ? new Date(to) : new Date();
+  const startDate = from ? new Date(from) : new Date(endDate.getTime() - days * 24 * 60 * 60 * 1000);
+  const dateRange = { $gte: startDate, $lte: endDate };
+
+  const [newUsers, newProducts, orderAgg, paymentAgg] = await Promise.all([
+    User.countDocuments({ createdAt: dateRange }),
+    Product.countDocuments({ createdAt: dateRange }),
+    Order.aggregate([
+      { $match: { createdAt: dateRange } },
+      {
+        $group: {
+          _id: '$status',
+          count: { $sum: 1 },
+          total: { $sum: '$total' },
+          platformFee: { $sum: '$platformFee' },
+        },
+      },
+    ]),
+    Payment.aggregate([
+      { $match: { createdAt: dateRange } },
+      {
+        $group: {
+          _id: '$status',
+          count: { $sum: 1 },
+          amount: { $sum: '$amount' },
+          refundedAmount: { $sum: { $ifNull: ['$refund.amount', 0] } },
+        },
+      },
+    ]),
+  ]);
+
+  let paidOrders = 0;
+  let totalOrders = 0;
+  let gmv = 0;
+  let commission = 0;
+  for (const row of orderAgg) {
+    totalOrders += row.count;
+    if (row._id === 'paid' || row._id === 'fulfilled') {
+      paidOrders += row.count;
+      gmv += row.total;
+      commission += row.platformFee;
+    }
+  }
+
+  let succeededPayments = 0;
+  let refundedVolume = 0;
+  for (const row of paymentAgg) {
+    if (row._id === 'succeeded') succeededPayments += row.count;
+    refundedVolume += row.refundedAmount || 0;
+  }
+
+  return {
+    range: { from: startDate.toISOString(), to: endDate.toISOString() },
+    newUsers,
+    newProducts,
+    orders: { total: totalOrders, paid: paidOrders, gmv: roundMoney(gmv), commission: roundMoney(commission) },
+    payments: { succeeded: succeededPayments, refundedVolume: roundMoney(refundedVolume) },
+  };
+}
