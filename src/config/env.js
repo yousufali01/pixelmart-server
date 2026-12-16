@@ -1,0 +1,109 @@
+import 'dotenv/config';
+import { z } from 'zod';
+
+/**
+ * Fail-fast environment validation (BACKEND_ARCHITECTURE.md §9).
+ * A malformed/missing env crashes the process with one aggregated, readable
+ * message instead of an opaque stack trace deep inside the app.
+ */
+
+/** Keys with no default — reported explicitly as "missing" before schema parsing. */
+const REQUIRED_KEYS = [
+  'MONGO_URI',
+  'BETTER_AUTH_SECRET',
+  'BETTER_AUTH_URL',
+  'JWT_ACCESS_SECRET',
+  'JWT_ACCESS_TTL',
+  'JWT_DOWNLOAD_SECRET',
+  'CLIENT_ORIGIN',
+];
+
+const TTL_PATTERN = { pattern: /^\d+[smhd]$/, message: "must look like '30m', '12h' or '7d'" };
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+
+  MONGO_URI: z
+    .string()
+    .min(1, { message: 'is required' })
+    .refine((v) => /^mongodb(\+srv)?:\/\//.test(v), {
+      message: 'must start with mongodb:// or mongodb+srv://',
+    }),
+
+  // Auth (Better Auth identity + JWT authorization — BACKEND_ARCHITECTURE.md §3)
+  BETTER_AUTH_SECRET: z.string().min(16, { message: 'must be at least 16 characters' }),
+  BETTER_AUTH_URL: z.url({ message: 'must be a valid URL' }),
+  JWT_ACCESS_SECRET: z.string().min(16, { message: 'must be at least 16 characters' }),
+  JWT_ACCESS_TTL: z.string().regex(TTL_PATTERN.pattern, { message: TTL_PATTERN.message }),
+  JWT_DOWNLOAD_SECRET: z.string().min(16, { message: 'must be at least 16 characters' }),
+  JWT_DOWNLOAD_TTL: z.string().regex(TTL_PATTERN.pattern, { message: TTL_PATTERN.message }).default('10m'),
+
+  // CORS allowlist — comma-separated, e.g. "http://localhost:5173,https://app.pixelmart.dev"
+  CLIENT_ORIGIN: z.string().min(1, { message: 'is required (comma-separated origin allowlist)' }),
+  CORS_ORIGINS: z.array(z.string()).optional(), // derived below, never read from process.env
+
+  // Rate limiting (/api router — BACKEND_ARCHITECTURE.md §8)
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900000),
+  RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
+
+  // Stripe — optional until Phase 4; config/stripe.js asserts them at payment init
+  STRIPE_SECRET_KEY: z.string().default(''),
+  STRIPE_WEBHOOK_SECRET: z.string().default(''),
+  STRIPE_SUCCESS_URL: z.string().default(''),
+  STRIPE_CANCEL_URL: z.string().default(''),
+
+  // AI recommendations — keyword strategy is the keyless default (§7)
+  AI_PROVIDER: z.enum(['keyword', 'embedding', 'llm']).default('keyword'),
+  AI_API_KEY: z.string().default(''),
+});
+
+/**
+ * Parse + validate an environment source. Pure function (no side effects) —
+ * used by the module-level boot check below and by unit tests.
+ * @param {Record<string, string|undefined>} source
+ * @returns {object} validated env with derived CORS_ORIGINS
+ */
+export function loadEnv(source = process.env) {
+  const missing = REQUIRED_KEYS.filter((key) => source[key] === undefined || String(source[key]).trim() === '');
+  if (missing.length > 0) {
+    const error = new Error(
+      `Invalid environment configuration:\n${missing
+        .map((key) => `  ✖ ${key}: missing — copy .env.example to .env and fill it in`)
+        .join('\n')}`,
+    );
+    error.name = 'EnvError';
+    throw error;
+  }
+
+  const result = envSchema.safeParse(source);
+  if (!result.success) {
+    const lines = result.error.issues.map((issue) => {
+      const key = issue.path.join('.') || '(root)';
+      return `  ✖ ${key}: ${issue.message}`;
+    });
+    const error = new Error(`Invalid environment configuration:\n${lines.join('\n')}\n  See .env.example for reference.`);
+    error.name = 'EnvError';
+    error.issues = result.error.issues;
+    throw error;
+  }
+
+  const data = result.data;
+  data.CORS_ORIGINS = data.CLIENT_ORIGIN.split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  return data;
+}
+
+// Boot-time guard: crash immediately with a clear message on bad config.
+let bootEnv;
+try {
+  bootEnv = loadEnv();
+} catch (error) {
+  console.error(`\nPixelMart cannot start — environment configuration invalid.\n${error.message}\n`);
+  process.exit(1);
+}
+
+/** Validated environment (validated once at module load). */
+export const env = bootEnv;

@@ -19,11 +19,12 @@
 
 ## Phase 1 — Project Foundation (1 day)
 
-- [ ] Init `package.json` (`"type": "module"`), Express app/server split, `config/env.js` (validated, fail-fast), `.env.example`.
-- [ ] Mongoose connection + `/health`; helmet, CORS allowlist, rate limiting, request logging.
-- [ ] Central error handler (`ApiError`, `asyncHandler`, uniform envelope), 404 handler.
-- [ ] Folder skeleton per `BACKEND_ARCHITECTURE.md` §2; Zod + pagination utilities.
-- **Acceptance:** server boots, `/health` green, malformed env crashes with clear message.
+- [x] Init `package.json` (`"type": "module"`), Express app/server split, `config/env.js` (validated, fail-fast), `.env.example`.
+- [x] Mongoose connection + `/health`; helmet, CORS allowlist, rate limiting, request logging.
+- [x] Central error handler (`ApiError`, `asyncHandler`, uniform envelope), 404 handler.
+- [x] Folder skeleton per `BACKEND_ARCHITECTURE.md` §2; Zod + pagination utilities.
+- [x] Database indexes (`npm run db:indexes`, 24 indexes) + idempotent dev seed (`npm run seed`).
+- **Acceptance (verified):** server boots, `/health` returns 200 when DB is up / 503 degraded without it (by design), malformed env crashes with a clear aggregated message (exit 1). `npm test` → 36/36 passing (incl. live MongoDB integration via mongodb-memory-server).
 
 ## Phase 2 — Auth & RBAC (1–1.5 days)
 

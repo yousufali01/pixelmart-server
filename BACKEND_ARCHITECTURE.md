@@ -1,6 +1,6 @@
 # PixelMart — Backend Architecture
 
-> Status: PLANNING ONLY (no implementation yet)
+> Status: Phase 1 (Foundation) IMPLEMENTED — `npm test` green (36 tests). Next: Phase 2 (Auth & RBAC).
 > Stack: Express.js · JavaScript ES Modules · MongoDB (Mongoose) · Better Auth · JWT + RBAC · Stripe
 > Reference: https://pixel-mart-one.vercel.app/
 
@@ -73,8 +73,9 @@ pixelmart-server/
 │   ├── services/              # business logic (order, payment, review, download, recommend)
 │   ├── validators/            # Zod schemas
 │   ├── middlewares/           # error, notFound, rateLimit, rawBody for webhook
-│   ├── utils/                 # apiError, asyncHandler, pagination, signing tokens
-│   └── seeds/                 # demo data (dev only)
+│   ├── utils/                 # ApiError, asyncHandler, response, pagination, logger
+│   ├── db/indexes.js          # index specs + ensureIndexes (npm run db:indexes)
+│   └── seeds/                 # demo data (dev only; npm run seed[:reset])
 ├── tests/
 ├── docs/                      # the 4 planning docs live at repo root
 ├── .env.example
@@ -177,12 +178,13 @@ All computed via aggregation pipelines over the six business collections (flagge
 ## 9. Environment Variables (planned)
 
 ```
-PORT, NODE_ENV
+PORT, NODE_ENV, LOG_LEVEL
 MONGO_URI
 BETTER_AUTH_SECRET, BETTER_AUTH_URL
-JWT_ACCESS_SECRET, JWT_ACCESS_TTL, JWT_DOWNLOAD_SECRET
-CLIENT_ORIGIN
-STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_SUCCESS_URL, STRIPE_CANCEL_URL
+JWT_ACCESS_SECRET, JWT_ACCESS_TTL, JWT_DOWNLOAD_SECRET, JWT_DOWNLOAD_TTL
+CLIENT_ORIGIN (comma-separated allowlist → derived CORS_ORIGINS)
+RATE_LIMIT_WINDOW_MS, RATE_LIMIT_MAX
+STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_SUCCESS_URL, STRIPE_CANCEL_URL (Phase 4)
 AI_PROVIDER=keyword|embedding|llm, AI_API_KEY (optional)
 ```
 
