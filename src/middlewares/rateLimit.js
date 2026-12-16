@@ -46,5 +46,17 @@ export function createCheckoutLimiter({ windowMs = 60_000, limit = env.CHECKOUT_
   });
 }
 
+/** Rate limiter for AI recommendation queries (env AI_RATE_LIMIT_MAX, default 20/min). */
+export function createAiLimiter({ windowMs = 60_000, limit = env.AI_RATE_LIMIT_MAX } = {}) {
+  return rateLimit({
+    windowMs,
+    limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: RATE_LIMIT_BODY,
+    handler: sendRateLimit,
+  });
+}
+
 /** Shared instance used by createApp(). */
 export const apiLimiter = createApiLimiter();

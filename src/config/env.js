@@ -53,6 +53,8 @@ const envSchema = z.object({
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
   // Stricter bucket for POST /v1/payments/checkout (API_SPECIFICATION.md: checkout 10/min)
   CHECKOUT_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+  // Rate limit for AI recommendations (per minute per IP)
+  AI_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
 
   // Private storage (Cloudflare R2 / S3-compatible or local private disk fallback)
   STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'),
@@ -76,6 +78,9 @@ const envSchema = z.object({
   // AI recommendations — keyword strategy is the keyless default (§7)
   AI_PROVIDER: z.enum(['keyword', 'embedding', 'llm']).default('keyword'),
   AI_API_KEY: z.string().default(''),
+  AI_API_BASE_URL: z.string().default('https://api.openai.com/v1'),
+  AI_MODEL: z.string().default('gpt-4o-mini'),
+  AI_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(8000),
 });
 
 /**

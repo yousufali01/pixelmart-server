@@ -12,14 +12,14 @@ import paymentsRouter from './payments.js';
 import downloadsRouter from './downloads.js';
 import reviewsRouter from './reviews.js';
 import dashboardRouter from './dashboard.js';
+import recommendationsRouter from './recommendations.js';
 
 /**
  * Versioned business API router (API_SPECIFICATION.md).
  * Mount resource routers here as phases land:
  *   auth ✓, seller-applications ✓, admin ✓, categories ✓, products ✓,
  *   seller/products ✓, seller/uploads ✓, orders ✓, seller/orders ✓,
- *   payments ✓, downloads ✓, reviews ✓, dashboard ✓,
- *   recommendations.
+ *   payments ✓, downloads ✓, reviews ✓, dashboard ✓, recommendations ✓.
  */
 const router = Router();
 
@@ -36,5 +36,6 @@ router.use('/payments', paymentsRouter);
 router.use('/downloads', downloadsRouter);
 router.use('/reviews', reviewsRouter);
 router.use('/dashboard', dashboardRouter);
+router.use('/recommendations', recommendationsRouter);
 
 export default router;
