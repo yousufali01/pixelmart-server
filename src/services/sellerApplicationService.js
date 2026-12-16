@@ -3,17 +3,10 @@ import { SellerApplication } from '../models/SellerApplication.js';
 import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
 import { getPagination, buildMeta } from '../utils/pagination.js';
+import { slugify } from '../utils/slug.js';
 import { logger } from '../utils/logger.js';
 
-/** URL-safe slug from a shop name: "Pixel Forge & Co" → "pixel-forge-co". */
-export function slugify(input) {
-  return String(input)
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
-}
+export { slugify };
 
 /**
  * Run `operations(session)` in a MongoDB transaction when the topology allows

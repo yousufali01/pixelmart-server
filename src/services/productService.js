@@ -1,0 +1,515 @@
+import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
+import { env } from '../config/env.js';
+import { Category } from '../models/Category.js';
+import { Product } from '../models/Product.js';
+import { User } from '../models/User.js';
+import { syncCategoryProductCount } from './categoryService.js';
+import { ApiError } from '../utils/ApiError.js';
+import { getPagination, buildMeta } from '../utils/pagination.js';
+import { slugify } from '../utils/slug.js';
+
+const SORT_MAP = {
+  newest: { createdAt: -1, _id: -1 },
+  'price-asc': { price: 1, createdAt: -1 },
+  'price-desc': { price: -1, createdAt: -1 },
+  popular: { 'stats.salesCount': -1, createdAt: -1 },
+  rating: { 'rating.avg': -1, 'rating.count': -1, createdAt: -1 },
+};
+
+function summarizeFiles(files = []) {
+  return {
+    count: files.length,
+    totalSizeBytes: files.reduce((sum, f) => sum + (f.sizeBytes || 0), 0),
+  };
+}
+
+function publicSellerInfo(sellerDoc) {
+  if (!sellerDoc) return null;
+  const profile =
+    typeof sellerDoc.sellerProfile === 'string'
+      ? JSON.parse(sellerDoc.sellerProfile)
+      : sellerDoc.sellerProfile ?? null;
+  return {
+    id: String(sellerDoc._id),
+    name: sellerDoc.name,
+    image: sellerDoc.image ?? null,
+    shopName: profile?.shopName ?? sellerDoc.name,
+    shopSlug: profile?.shopSlug ?? null,
+    bio: profile?.bio ?? '',
+    logoUrl: profile?.logoUrl ?? '',
+    bannerUrl: profile?.bannerUrl ?? '',
+    links: Array.isArray(profile?.links) ? profile.links : [],
+    website: profile?.website ?? '',
+  };
+}
+
+/**
+ * Public catalog representation: strips private `files[].storageKey` and
+ * internal `moderation` notes; includes safe file metadata & summary.
+ */
+export function publicProduct(doc, sellerDoc = null) {
+  const files = (doc.files || []).map(({ fileName, sizeBytes, mimeType }) => ({
+    fileName,
+    sizeBytes,
+    mimeType: mimeType || 'application/octet-stream',
+  }));
+  const result = {
+    id: String(doc._id),
+    sellerId: String(doc.sellerId),
+    title: doc.title,
+    slug: doc.slug,
+    description: doc.description,
+    category: doc.category,
+    tags: doc.tags ?? [],
+    price: doc.price,
+    currency: doc.currency ?? 'USD',
+    salePrice: doc.salePrice ?? null,
+    thumbnailUrl: doc.thumbnailUrl ?? '',
+    galleryUrls: doc.galleryUrls ?? [],
+    previewUrl: doc.previewUrl ?? null,
+    files,
+    fileSummary: summarizeFiles(doc.files),
+    version: doc.version ?? '1.0.0',
+    changelog: doc.changelog ?? '',
+    status: doc.status,
+    stats: doc.stats ?? { salesCount: 0, viewCount: 0, revenue: 0 },
+    rating: doc.rating ?? { avg: 0, count: 0 },
+    isFeatured: Boolean(doc.isFeatured),
+    isTrending: Boolean(doc.isTrending),
+    createdAt: doc.createdAt ?? null,
+    updatedAt: doc.updatedAt ?? null,
+  };
+  if (sellerDoc) result.seller = publicSellerInfo(sellerDoc);
+  return result;
+}
+
+/** Owner/Admin representation: includes full `files` (with `storageKey`) and `moderation`. */
+export function privateProduct(doc) {
+  return {
+    id: String(doc._id),
+    sellerId: String(doc.sellerId),
+    title: doc.title,
+    slug: doc.slug,
+    description: doc.description,
+    category: doc.category,
+    tags: doc.tags ?? [],
+    price: doc.price,
+    currency: doc.currency ?? 'USD',
+    salePrice: doc.salePrice ?? null,
+    thumbnailUrl: doc.thumbnailUrl ?? '',
+    galleryUrls: doc.galleryUrls ?? [],
+    previewUrl: doc.previewUrl ?? null,
+    files: (doc.files || []).map((f) => ({
+      fileName: f.fileName,
+      storageKey: f.storageKey,
+      sizeBytes: f.sizeBytes,
+      mimeType: f.mimeType || 'application/octet-stream',
+    })),
+    fileSummary: summarizeFiles(doc.files),
+    version: doc.version ?? '1.0.0',
+    changelog: doc.changelog ?? '',
+    status: doc.status,
+    moderation: doc.moderation ?? null,
+    stats: doc.stats ?? { salesCount: 0, viewCount: 0, revenue: 0 },
+    rating: doc.rating ?? { avg: 0, count: 0 },
+    isFeatured: Boolean(doc.isFeatured),
+    isTrending: Boolean(doc.isTrending),
+    createdAt: doc.createdAt ?? null,
+    updatedAt: doc.updatedAt ?? null,
+  };
+}
+
+async function assertCategoryExists(slug) {
+  const exists = await Category.exists({ slug });
+  if (!exists) throw ApiError.badRequest(`Unknown category "${slug}"`);
+}
+
+async function resolveProductSlug(title, explicitSlug) {
+  if (explicitSlug) {
+    const taken = await Product.exists({ slug: explicitSlug });
+    if (taken) throw ApiError.conflict(`Product slug "${explicitSlug}" is already taken`);
+    return explicitSlug;
+  }
+
+  const base = slugify(title, { maxLength: 100 }) || 'product';
+  if (!(await Product.exists({ slug: base }))) return base;
+
+  for (let i = 2; i <= 20; i += 1) {
+    const candidate = `${base}-${i}`;
+    if (!(await Product.exists({ slug: candidate }))) return candidate;
+  }
+  return `${base}-${Date.now().toString(36)}`;
+}
+
+function buildPublicFilter(query) {
+  const filter = { status: 'approved' };
+  if (query.category) filter.category = query.category;
+  if (query.tag) filter.tags = query.tag;
+  if (query.featured !== undefined) filter.isFeatured = query.featured;
+  if (query.min !== undefined || query.max !== undefined) {
+    filter.price = {};
+    if (query.min !== undefined) filter.price.$gte = query.min;
+    if (query.max !== undefined) filter.price.$lte = query.max;
+  }
+  if (query.minRating !== undefined) filter['rating.avg'] = { $gte: query.minRating };
+  if (query.q) filter.$text = { $search: query.q };
+  return filter;
+}
+
+/** Public catalog list: approved products with search, filters, sorting, pagination. */
+export async function listPublicProducts(query = {}) {
+  const filter = buildPublicFilter(query);
+  const pagination = getPagination(query);
+
+  const sort = query.sort
+    ? SORT_MAP[query.sort]
+    : query.q
+      ? { score: { $meta: 'textScore' }, createdAt: -1 }
+      : SORT_MAP.newest;
+
+  const findQuery = Product.find(filter, query.q && !query.sort ? { score: { $meta: 'textScore' } } : undefined)
+    .sort(sort)
+    .skip(pagination.skip)
+    .limit(pagination.limit)
+    .lean();
+
+  const [items, total] = await Promise.all([findQuery, Product.countDocuments(filter)]);
+  return { items: items.map((doc) => publicProduct(doc)), meta: buildMeta(total, pagination) };
+}
+
+/** Public featured approved products. */
+export async function listFeaturedProducts(query = {}) {
+  const filter = { status: 'approved', isFeatured: true };
+  const pagination = getPagination(query, { defaultLimit: 8 });
+  const [items, total] = await Promise.all([
+    Product.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
+    Product.countDocuments(filter),
+  ]);
+  return { items: items.map((doc) => publicProduct(doc)), meta: buildMeta(total, pagination) };
+}
+
+/** Public trending approved products ranked by salesCount then rating. */
+export async function listTrendingProducts(query = {}) {
+  const filter = { status: 'approved' };
+  const pagination = getPagination(query, { defaultLimit: 8 });
+  const [items, total] = await Promise.all([
+    Product.find(filter)
+      .sort({ 'stats.salesCount': -1, 'rating.avg': -1, createdAt: -1 })
+      .skip(pagination.skip)
+      .limit(pagination.limit)
+      .lean(),
+    Product.countDocuments(filter),
+  ]);
+  return { items: items.map((doc) => publicProduct(doc)), meta: buildMeta(total, pagination) };
+}
+
+/** Public product detail by slug (approved only), including safe seller info. */
+export async function getPublicProductBySlug(slug) {
+  const doc = await Product.findOne({ slug: String(slug).toLowerCase(), status: 'approved' }).lean();
+  if (!doc) throw ApiError.notFound('Product not found');
+  const seller = await User.findById(doc.sellerId, 'name image sellerProfile').lean();
+  return publicProduct(doc, seller);
+}
+
+/** Public preview metadata + short-lived signed preview token for approved products. */
+export async function getPublicProductPreview(id) {
+  if (!mongoose.isValidObjectId(id)) throw ApiError.notFound('Product not found');
+  const doc = await Product.findOne({ _id: id, status: 'approved' }).lean();
+  if (!doc) throw ApiError.notFound('Product not found');
+
+  let previewToken = null;
+  let expiresAt = null;
+  if (doc.previewUrl) {
+    previewToken = jwt.sign(
+      { sub: String(doc._id), purpose: 'preview', previewUrl: doc.previewUrl },
+      env.JWT_DOWNLOAD_SECRET,
+      { expiresIn: env.JWT_DOWNLOAD_TTL, issuer: 'pixelmart', audience: 'pixelmart-preview' },
+    );
+    const decoded = jwt.decode(previewToken);
+    if (decoded?.exp) expiresAt = new Date(decoded.exp * 1000).toISOString();
+  }
+
+  return {
+    productId: String(doc._id),
+    title: doc.title,
+    slug: doc.slug,
+    thumbnailUrl: doc.thumbnailUrl ?? '',
+    galleryUrls: doc.galleryUrls ?? [],
+    previewUrl: doc.previewUrl ?? null,
+    previewToken,
+    expiresAt,
+  };
+}
+
+/** Seller's own products (all statuses). */
+export async function listSellerProducts(sellerId, query = {}) {
+  const filter = { sellerId: new mongoose.Types.ObjectId(sellerId) };
+  if (query.status) filter.status = query.status;
+  if (query.category) filter.category = query.category;
+  if (query.q) filter.$text = { $search: query.q };
+
+  const pagination = getPagination(query);
+  const [items, total] = await Promise.all([
+    Product.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
+    Product.countDocuments(filter),
+  ]);
+  return { items: items.map(privateProduct), meta: buildMeta(total, pagination) };
+}
+
+/** Load raw product by ID (lean) or null — used by ownership guard and detail lookups. */
+export async function getRawProductById(id) {
+  if (!mongoose.isValidObjectId(id)) return null;
+  return Product.findById(id).lean();
+}
+
+export async function getSellerProductById(id) {
+  const doc = await getRawProductById(id);
+  if (!doc) throw ApiError.notFound('Product not found');
+  return privateProduct(doc);
+}
+
+/** Create a product owned by `sellerId`. Category must exist; status is draft or pending_review. */
+export async function createProduct({ sellerId, data }) {
+  await assertCategoryExists(data.category);
+  const slug = await resolveProductSlug(data.title, data.slug);
+
+  const [created] = await Product.create([
+    {
+      sellerId: new mongoose.Types.ObjectId(sellerId),
+      title: data.title,
+      slug,
+      description: data.description,
+      category: data.category,
+      tags: data.tags ?? [],
+      price: data.price,
+      salePrice: data.salePrice ?? null,
+      thumbnailUrl: data.thumbnailUrl ?? '',
+      galleryUrls: data.galleryUrls ?? [],
+      previewUrl: data.previewUrl ? data.previewUrl : null,
+      files: data.files ?? [],
+      version: data.version ?? '1.0.0',
+      changelog: data.changelog ?? '',
+      status: data.status ?? 'pending_review',
+    },
+  ]);
+
+  return privateProduct(created.toObject());
+}
+
+/** Update whitelisted metadata on a non-archived product (ownership already checked). */
+export async function updateProduct({ id, data }) {
+  const existing = await getRawProductById(id);
+  if (!existing) throw ApiError.notFound('Product not found');
+  if (existing.status === 'archived') {
+    throw ApiError.conflict('Archived products cannot be edited');
+  }
+
+  if (data.category !== undefined && data.category !== existing.category) {
+    await assertCategoryExists(data.category);
+  }
+
+  const nextPrice = data.price !== undefined ? data.price : existing.price;
+  const nextSalePrice = data.salePrice !== undefined ? data.salePrice : existing.salePrice;
+  if (nextSalePrice !== null && nextSalePrice !== undefined && nextSalePrice >= nextPrice) {
+    throw ApiError.badRequest('Sale price must be less than regular price');
+  }
+
+  const update = {};
+  const fields = [
+    'title',
+    'description',
+    'category',
+    'tags',
+    'price',
+    'salePrice',
+    'thumbnailUrl',
+    'galleryUrls',
+    'files',
+    'version',
+    'changelog',
+  ];
+  for (const key of fields) {
+    if (data[key] !== undefined) update[key] = data[key];
+  }
+  if (data.previewUrl !== undefined) {
+    update.previewUrl = data.previewUrl ? data.previewUrl : null;
+  }
+
+  const updated = await Product.findByIdAndUpdate(
+    existing._id,
+    { $set: update },
+    { returnDocument: 'after', runValidators: true },
+  ).lean();
+
+  if (data.category !== undefined && data.category !== existing.category && existing.status === 'approved') {
+    await Promise.all([syncCategoryProductCount(existing.category), syncCategoryProductCount(data.category)]);
+  }
+
+  return privateProduct(updated);
+}
+
+/** Seller submits a draft or rejected product for admin review. */
+export async function submitProduct(id) {
+  const existing = await getRawProductById(id);
+  if (!existing) throw ApiError.notFound('Product not found');
+  if (!['draft', 'rejected'].includes(existing.status)) {
+    throw ApiError.conflict(`Cannot submit a product with status "${existing.status}"`);
+  }
+
+  const updated = await Product.findByIdAndUpdate(
+    existing._id,
+    { $set: { status: 'pending_review' } },
+    { returnDocument: 'after' },
+  ).lean();
+  return privateProduct(updated);
+}
+
+/** Seller archives their own product (idempotent if already archived). */
+export async function archiveProductBySeller(id) {
+  const existing = await getRawProductById(id);
+  if (!existing) throw ApiError.notFound('Product not found');
+
+  if (existing.status === 'archived') return privateProduct(existing);
+
+  const updated = await Product.findByIdAndUpdate(
+    existing._id,
+    { $set: { status: 'archived', isFeatured: false } },
+    { returnDocument: 'after' },
+  ).lean();
+
+  if (existing.status === 'approved') {
+    await syncCategoryProductCount(existing.category);
+  }
+  return privateProduct(updated);
+}
+
+/** Admin product queue: all statuses with filters, sorting, pagination. */
+export async function listAdminProducts(query = {}) {
+  const filter = {};
+  if (query.status) filter.status = query.status;
+  if (query.category) filter.category = query.category;
+  if (query.isFeatured !== undefined) filter.isFeatured = query.isFeatured;
+  if (query.sellerId) {
+    if (!mongoose.isValidObjectId(query.sellerId)) {
+      return { items: [], meta: buildMeta(0, getPagination(query)) };
+    }
+    filter.sellerId = new mongoose.Types.ObjectId(query.sellerId);
+  }
+  if (query.q) filter.$text = { $search: query.q };
+
+  const pagination = getPagination(query);
+  const sort = query.sort ? SORT_MAP[query.sort] : SORT_MAP.newest;
+
+  const [items, total] = await Promise.all([
+    Product.find(filter).sort(sort).skip(pagination.skip).limit(pagination.limit).lean(),
+    Product.countDocuments(filter),
+  ]);
+  return { items: items.map(privateProduct), meta: buildMeta(total, pagination) };
+}
+
+export async function getAdminProductById(id) {
+  const doc = await getRawProductById(id);
+  if (!doc) throw ApiError.notFound('Product not found');
+  return privateProduct(doc);
+}
+
+/** Admin approves a product → visible in public catalog; updates category count. */
+export async function approveProduct({ id, adminId, note = '' }) {
+  const existing = await getRawProductById(id);
+  if (!existing) throw ApiError.notFound('Product not found');
+  if (existing.status === 'approved') throw ApiError.conflict('Product is already approved');
+  if (existing.status === 'archived') throw ApiError.conflict('Archived products cannot be approved');
+
+  const updated = await Product.findByIdAndUpdate(
+    existing._id,
+    {
+      $set: {
+        status: 'approved',
+        moderation: {
+          reviewedBy: mongoose.isValidObjectId(adminId) ? new mongoose.Types.ObjectId(adminId) : null,
+          reviewedAt: new Date(),
+          reason: note,
+        },
+      },
+    },
+    { returnDocument: 'after' },
+  ).lean();
+
+  await syncCategoryProductCount(existing.category);
+  return privateProduct(updated);
+}
+
+/** Admin rejects a product with a required reason; updates category count if previously approved. */
+export async function rejectProduct({ id, adminId, reason }) {
+  const existing = await getRawProductById(id);
+  if (!existing) throw ApiError.notFound('Product not found');
+  if (existing.status === 'archived') throw ApiError.conflict('Archived products cannot be rejected');
+
+  const updated = await Product.findByIdAndUpdate(
+    existing._id,
+    {
+      $set: {
+        status: 'rejected',
+        isFeatured: false,
+        moderation: {
+          reviewedBy: mongoose.isValidObjectId(adminId) ? new mongoose.Types.ObjectId(adminId) : null,
+          reviewedAt: new Date(),
+          reason,
+        },
+      },
+    },
+    { returnDocument: 'after' },
+  ).lean();
+
+  if (existing.status === 'approved') {
+    await syncCategoryProductCount(existing.category);
+  }
+  return privateProduct(updated);
+}
+
+/** Admin archives any non-archived product with an optional reason. */
+export async function archiveProductByAdmin({ id, adminId, reason = '' }) {
+  const existing = await getRawProductById(id);
+  if (!existing) throw ApiError.notFound('Product not found');
+  if (existing.status === 'archived') throw ApiError.conflict('Product is already archived');
+
+  const updated = await Product.findByIdAndUpdate(
+    existing._id,
+    {
+      $set: {
+        status: 'archived',
+        isFeatured: false,
+        moderation: {
+          reviewedBy: mongoose.isValidObjectId(adminId) ? new mongoose.Types.ObjectId(adminId) : null,
+          reviewedAt: new Date(),
+          reason,
+        },
+      },
+    },
+    { returnDocument: 'after' },
+  ).lean();
+
+  if (existing.status === 'approved') {
+    await syncCategoryProductCount(existing.category);
+  }
+  return privateProduct(updated);
+}
+
+/** Admin toggles or sets `isFeatured` on an approved product. */
+export async function featureProduct({ id, isFeatured }) {
+  const existing = await getRawProductById(id);
+  if (!existing) throw ApiError.notFound('Product not found');
+
+  const nextFeatured = isFeatured !== undefined ? isFeatured : !existing.isFeatured;
+  if (nextFeatured && existing.status !== 'approved') {
+    throw ApiError.conflict('Only approved products can be featured');
+  }
+
+  const updated = await Product.findByIdAndUpdate(
+    existing._id,
+    { $set: { isFeatured: nextFeatured } },
+    { returnDocument: 'after' },
+  ).lean();
+  return privateProduct(updated);
+}

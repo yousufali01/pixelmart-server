@@ -4,9 +4,15 @@
  */
 
 export function getPagination(query = {}, { defaultLimit = 20, maxLimit = 50 } = {}) {
-  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
   const requested = Number.parseInt(query.limit, 10) || defaultLimit;
   const limit = Math.min(Math.max(1, requested), maxLimit);
+  if (query.offset !== undefined && query.page === undefined) {
+    const parsedOffset = Number.parseInt(query.offset, 10);
+    const skip = Number.isNaN(parsedOffset) ? 0 : Math.max(0, parsedOffset);
+    const page = Math.floor(skip / limit) + 1;
+    return { page, limit, skip };
+  }
+  const page = Math.max(1, Number.parseInt(query.page, 10) || 1);
   return { page, limit, skip: (page - 1) * limit };
 }
 

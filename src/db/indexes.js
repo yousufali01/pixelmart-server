@@ -33,6 +33,8 @@ export const INDEX_SPECS = {
     { keys: { 'stats.salesCount': -1 }, options: { name: 'idx_product_sales' } }, // trending
     { keys: { isFeatured: 1, status: 1 }, options: { name: 'idx_product_featured' } },
     { keys: { 'rating.avg': -1 }, options: { name: 'idx_product_rating' } },
+    { keys: { status: 1, price: 1 }, options: { name: 'idx_product_status_price' } },
+    { keys: { status: 1, createdAt: -1 }, options: { name: 'idx_product_status_created' } },
   ],
   sellerApplications: [
     { keys: { status: 1, createdAt: -1 }, options: { name: 'idx_app_queue' } }, // admin queue
