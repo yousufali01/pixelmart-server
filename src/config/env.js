@@ -81,6 +81,15 @@ const envSchema = z.object({
   AI_API_BASE_URL: z.string().default('https://api.openai.com/v1'),
   AI_MODEL: z.string().default('gpt-4o-mini'),
   AI_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(8000),
+
+  // Google OAuth (Better Auth socialProviders.google)
+  GOOGLE_CLIENT_ID: z.string().default(''),
+  GOOGLE_CLIENT_SECRET: z.string().default(''),
+
+  // Initial Admin account setup (used by seed/bootstrap — never exposed to clients)
+  ADMIN_EMAIL: z.string().default(''),
+  ADMIN_PASSWORD: z.string().default(''),
+  ADMIN_NAME: z.string().default('PixelMart Admin'),
 });
 
 /**

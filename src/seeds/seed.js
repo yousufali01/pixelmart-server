@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { hashPassword } from 'better-auth/crypto';
 import { env } from '../config/env.js';
 import { connectDB, disconnectDB } from '../config/db.js';
-import { CATEGORIES, DEMO_USERS, DEMO_PASSWORD } from './data.js';
+import { CATEGORIES, DEMO_USERS, DEMO_PASSWORD, SEED_PRODUCTS } from './data.js';
 import { logger } from '../utils/logger.js';
 
 /**
@@ -23,7 +23,7 @@ export async function seed({ reset = false } = {}) {
   const db = mongoose.connection.db;
   if (!db) throw new Error('seed: database not connected — call connectDB() first');
 
-  const summary = { categories: 0, users: 0, credentials: 0, reset };
+  const summary = { categories: 0, users: 0, credentials: 0, products: 0, adminSetup: false, reset };
 
   if (reset) {
     await Promise.all([
@@ -85,6 +85,97 @@ export async function seed({ reset = false } = {}) {
       { upsert: true },
     );
     summary.credentials += 1;
+  }
+
+  // Env-configured Admin account (never overwrites existing password)
+  if (env.ADMIN_EMAIL && env.ADMIN_PASSWORD) {
+    const adminEmail = env.ADMIN_EMAIL.trim().toLowerCase();
+    await db.collection('users').updateOne(
+      { email: adminEmail },
+      {
+        $set: {
+          name: env.ADMIN_NAME || 'PixelMart Admin',
+          role: 'admin',
+          status: 'active',
+          emailVerified: true,
+          updatedAt: new Date(),
+        },
+        $setOnInsert: { createdAt: new Date(), stats: { totalSpent: 0, totalOrders: 0, totalSold: 0 } },
+      },
+      { upsert: true },
+    );
+    const adminDoc = await db.collection('users').findOne({ email: adminEmail });
+    if (adminDoc) {
+      const existingCred = await db.collection('accounts').findOne({ userId: adminDoc._id, providerId: 'credential' });
+      if (!existingCred) {
+        await db.collection('accounts').updateOne(
+          { userId: adminDoc._id, providerId: 'credential' },
+          {
+            $setOnInsert: {
+              accountId: String(adminDoc._id),
+              password: await hashPassword(env.ADMIN_PASSWORD),
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+          },
+          { upsert: true },
+        );
+      }
+      summary.adminSetup = true;
+    }
+  }
+
+  // Idempotent products seed (never overwrites existing products)
+  for (const prod of SEED_PRODUCTS) {
+    const sellerDoc = await db.collection('users').findOne({ email: prod.sellerEmail });
+    if (!sellerDoc) continue;
+    const { matchedCount } = await db.collection('products').updateOne(
+      { slug: prod.slug },
+      {
+        $setOnInsert: {
+          sellerId: sellerDoc._id,
+          title: prod.title,
+          slug: prod.slug,
+          description: prod.description,
+          category: prod.category,
+          tags: prod.tags,
+          price: prod.price,
+          currency: 'USD',
+          salePrice: prod.salePrice,
+          thumbnailUrl: '',
+          galleryUrls: [],
+          files: [],
+          previewUrl: null,
+          version: prod.version,
+          changelog: 'Initial release',
+          status: 'approved',
+          moderation: null,
+          stats: prod.stats,
+          rating: prod.rating,
+          isFeatured: prod.isFeatured,
+          isTrending: prod.isTrending,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      },
+      { upsert: true },
+    );
+    if (matchedCount === 0) summary.products += 1;
+  }
+
+  // Recompute category productCount from approved products
+  const counts = await db
+    .collection('products')
+    .aggregate([
+      { $match: { status: 'approved' } },
+      { $group: { _id: '$category', count: { $sum: 1 } } },
+    ])
+    .toArray();
+  const countMap = new Map(counts.map((c) => [c._id, c.count]));
+  for (const category of CATEGORIES) {
+    await db
+      .collection('categories')
+      .updateOne({ slug: category.slug }, { $set: { productCount: countMap.get(category.slug) ?? 0 } });
   }
 
   logger.info(summary, 'Seed complete');

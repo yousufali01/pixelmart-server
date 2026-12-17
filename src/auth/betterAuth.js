@@ -54,6 +54,8 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
     // probe failed — run without transactions (works everywhere)
   }
 
+  const googleConfigured = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+
   authInstance = betterAuth({
     appName: 'PixelMart',
     secret: env.BETTER_AUTH_SECRET,
@@ -62,6 +64,16 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
     trustedOrigins: env.CORS_ORIGINS.filter((origin) => origin !== '*'),
     database: mongodbAdapter(mongoClient.db(resolvedDb), isReplicaSet ? { client: mongoClient } : {}),
     emailAndPassword: { enabled: true, minPasswordLength: 8 },
+    ...(googleConfigured
+      ? {
+          socialProviders: {
+            google: {
+              clientId: env.GOOGLE_CLIENT_ID,
+              clientSecret: env.GOOGLE_CLIENT_SECRET,
+            },
+          },
+        }
+      : {}),
     user: {
       modelName: 'users',
       additionalFields: {
