@@ -126,24 +126,18 @@ export async function seed({ reset = false } = {}) {
     );
     const adminDoc = await db.collection('users').findOne({ email: adminEmail });
     if (adminDoc) {
-      const existingCred = await db.collection('accounts').findOne({
-        userId: adminDoc._id,
-        providerId: 'credential',
-      });
-      if (!existingCred) {
-        await db.collection('accounts').updateOne(
-          { userId: adminDoc._id, providerId: 'credential' },
-          {
-            $setOnInsert: {
-              accountId: String(adminDoc._id),
-              password: await hashPassword(env.ADMIN_PASSWORD),
-              createdAt: new Date(),
-              updatedAt: new Date(),
-            },
+      await db.collection('accounts').updateOne(
+        { userId: adminDoc._id, providerId: 'credential' },
+        {
+          $set: {
+            accountId: String(adminDoc._id),
+            password: await hashPassword(env.ADMIN_PASSWORD),
+            updatedAt: new Date(),
           },
-          { upsert: true },
-        );
-      }
+          $setOnInsert: { createdAt: new Date() },
+        },
+        { upsert: true },
+      );
       summary.adminSetup = true;
     }
   }
