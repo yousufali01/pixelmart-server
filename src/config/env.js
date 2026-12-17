@@ -126,6 +126,9 @@ try {
   bootEnv = loadEnv();
 } catch (error) {
   console.error(`\nPixelMart cannot start — environment configuration invalid.\n${error.message}\n`);
+  if (process.env.VERCEL) {
+    throw error;
+  }
   process.exit(1);
 }
 
