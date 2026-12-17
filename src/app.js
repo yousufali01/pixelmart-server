@@ -2,7 +2,8 @@ import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
 import { env } from './config/env.js';
-import { createAuthHandler } from './auth/betterAuth.js';
+import { connectDB } from './config/db.js';
+import { createAuthHandler, initAuth } from './auth/betterAuth.js';
 import { requestLogger } from './middlewares/requestLogger.js';
 import { apiLimiter } from './middlewares/rateLimit.js';
 import { notFound } from './middlewares/notFound.js';
@@ -68,4 +69,42 @@ export function createApp() {
   app.use(errorHandler);
 
   return app;
+}
+
+let cachedServerlessApp = null;
+let depsReady = false;
+let initPromise = null;
+
+async function getServerlessApp() {
+  if (cachedServerlessApp && depsReady) return cachedServerlessApp;
+
+  if (!initPromise) {
+    initPromise = (async () => {
+      try {
+        await connectDB();
+        await initAuth();
+        depsReady = true;
+        cachedServerlessApp = createApp();
+        return cachedServerlessApp;
+      } catch (err) {
+        console.error('Serverless startup dependency unreachable — serving in degraded mode:', err);
+        depsReady = false;
+        return createApp();
+      }
+    })().finally(() => {
+      initPromise = null;
+    });
+  }
+
+  return initPromise;
+}
+
+/** Default export for Vercel / serverless entrypoints (also used by api/index.js). */
+export default async function handler(req, res) {
+  const app = await getServerlessApp();
+  return new Promise((resolve) => {
+    res.on('finish', resolve);
+    res.on('close', resolve);
+    app(req, res);
+  });
 }
