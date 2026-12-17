@@ -56,12 +56,21 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
 
   const googleConfigured = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
 
+  const trustedOrigins = [
+    ...new Set([
+      ...env.CORS_ORIGINS.filter((origin) => origin !== '*'),
+      'https://pixelmartclient.vercel.app',
+      'https://pixelmartserver-three.vercel.app',
+      'http://localhost:3000',
+    ]),
+  ];
+
   authInstance = betterAuth({
     appName: 'PixelMart',
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,
     // Browser clients from these origins pass Better Auth's CSRF origin check.
-    trustedOrigins: env.CORS_ORIGINS.filter((origin) => origin !== '*'),
+    trustedOrigins,
     database: mongodbAdapter(mongoClient.db(resolvedDb), isReplicaSet ? { client: mongoClient } : {}),
     emailAndPassword: { enabled: true, minPasswordLength: 8 },
     ...(googleConfigured

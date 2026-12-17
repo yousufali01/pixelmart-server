@@ -13,11 +13,17 @@ import * as downloadController from './controllers/downloadController.js';
 import healthRouter from './routes/health.js';
 import v1Router from './routes/v1/index.js';
 
+const DEFAULT_ALLOWED_ORIGINS = new Set([
+  'https://pixelmartclient.vercel.app',
+  'https://pixelmartserver-three.vercel.app',
+  'http://localhost:3000',
+]);
+
 /** Allowlist check: browser origins must be in CLIENT_ORIGIN; non-browser clients pass. */
 function corsOrigin(origin, callback) {
   if (!origin) return callback(null, true); // curl / server-to-server (no Origin header)
   if (env.CORS_ORIGINS.includes('*')) return callback(null, true);
-  return callback(null, env.CORS_ORIGINS.includes(origin));
+  return callback(null, env.CORS_ORIGINS.includes(origin) || DEFAULT_ALLOWED_ORIGINS.has(origin));
 }
 
 /**
