@@ -139,3 +139,77 @@ export function fileNameFromStorageKey(storageKey) {
   const base = path.posix.basename(String(storageKey || ''));
   return base.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, '') || base;
 }
+
+/* ------------------------------------------------------------ product images */
+
+/** Thumbnail / preview image types (served publicly from the media bucket). */
+export const ALLOWED_IMAGE_TYPES = Object.freeze({
+  png: ['image/png'],
+  jpg: ['image/jpeg'],
+  jpeg: ['image/jpeg'],
+  webp: ['image/webp'],
+  avif: ['image/avif'],
+  gif: ['image/gif'],
+});
+
+/** 400 unless the name has an allowed image extension; returns the extension. */
+export function assertAllowedImageExtension(fileName) {
+  const ext = getFileExtension(fileName);
+  if (!ext || !Object.hasOwn(ALLOWED_IMAGE_TYPES, ext)) {
+    throw ApiError.badRequest(
+      `Image type "${ext ? `.${ext}` : 'unknown'}" is not allowed. Allowed: ${Object.keys(ALLOWED_IMAGE_TYPES)
+        .map((e) => `.${e}`)
+        .join(', ')}`,
+    );
+  }
+  return ext;
+}
+
+/** Max size for thumbnail / preview image uploads, from STORAGE_MAX_IMAGE_MB. */
+export function getMaxImageBytes() {
+  return env.STORAGE_MAX_IMAGE_MB * 1024 * 1024;
+}
+
+/**
+ * Validate a product image. Unlike digital files, images must declare their
+ * real image MIME type (they are rendered by browsers, so octet-stream or
+ * SVG — which can carry script — are refused).
+ * @returns {{ ext: string, mimeType: string }}
+ */
+export function validateImageFile({ fileName, mimeType, sizeBytes, maxBytes = getMaxImageBytes() }) {
+  const ext = assertAllowedImageExtension(fileName);
+  const mime = normalizeMimeType(mimeType);
+  if (!ALLOWED_IMAGE_TYPES[ext].includes(mime)) {
+    throw ApiError.badRequest(`MIME type "${mime}" does not match a .${ext} image`);
+  }
+  if (sizeBytes !== undefined) {
+    if (!Number.isInteger(sizeBytes) || sizeBytes <= 0) {
+      throw ApiError.badRequest('File size must be a positive number of bytes');
+    }
+    if (sizeBytes > maxBytes) {
+      throw new ApiError(413, `Image exceeds the ${Math.floor(maxBytes / (1024 * 1024))} MB upload limit`);
+    }
+  }
+  return { ext, mimeType: mime };
+}
+
+/** Public media prefix owned by a seller: `media/sellers/<sellerId>/`. */
+export function sellerMediaPrefix(sellerId) {
+  return sellerStoragePrefix(sellerId).replace(/^private\//, 'media/');
+}
+
+/** True for keys in the public media area (thumbnails / previews), any seller. */
+export function isMediaStorageKey(storageKey) {
+  return String(storageKey || '').startsWith('media/sellers/');
+}
+
+/** 403 unless `storageKey` lives directly inside the seller's own media namespace. */
+export function assertSellerOwnsMediaKey(storageKey, sellerId) {
+  const key = String(storageKey || '');
+  const prefix = sellerMediaPrefix(sellerId);
+  const rest = key.slice(prefix.length);
+  if (!key.startsWith(prefix) || !rest || rest.includes('/') || rest.includes('..') || key.includes('\\') || key.includes('\0')) {
+    throw ApiError.forbidden('Image does not belong to your seller account');
+  }
+  return key;
+}

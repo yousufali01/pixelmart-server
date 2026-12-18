@@ -72,6 +72,12 @@ const envSchema = z.object({
   STORAGE_MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(5120).default(200),
   // Lifetime of presigned upload URLs (seconds).
   STORAGE_PRESIGN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(300),
+  // Largest thumbnail / preview image a seller may upload (MB).
+  STORAGE_MAX_IMAGE_MB: z.coerce.number().int().min(1).max(50).default(10),
+  // Public media bucket for product thumbnails / preview images (same S3_* credentials).
+  // Both must be set to enable image uploads; digital files always stay in S3_BUCKET (private).
+  S3_MEDIA_BUCKET: z.string().default(''),
+  S3_MEDIA_PUBLIC_URL: z.string().default(''),
 
   // Stripe — optional until Phase 4; config/stripe.js asserts them at payment init
   STRIPE_SECRET_KEY: z.string().default(''),

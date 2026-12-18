@@ -7,11 +7,16 @@ import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 import { logger } from '../utils/logger.js';
 import {
+  assertAllowedImageExtension,
+  assertSellerOwnsMediaKey,
   assertSellerOwnsStorageKey,
   fileNameFromStorageKey,
+  getMaxImageBytes,
   getMaxUploadBytes,
   normalizeMimeType,
+  sellerMediaPrefix,
   validateAssetFile,
+  validateImageFile,
 } from './filePolicy.js';
 
 /**
@@ -314,6 +319,127 @@ export async function verifyProductFiles(files, { sellerId, existingFiles = [] }
       return { ...file, sizeBytes: object.sizeBytes, mimeType: object.mimeType === 'application/octet-stream' ? mimeType : object.mimeType };
     }),
   );
+}
+
+/* ------------------------------------------------- product images (public media) */
+
+/**
+ * Thumbnails and preview images are shown to everyone, so they live in a
+ * separate public media bucket (S3_MEDIA_BUCKET, served from
+ * S3_MEDIA_PUBLIC_URL) — never in the private bucket that holds purchasable
+ * files. Same S3_* credentials; keys are `media/sellers/<sellerId>/<uuid>-name`.
+ */
+function getMediaOptions(options = {}) {
+  return {
+    ...options,
+    bucket: options.mediaBucket ?? env.S3_MEDIA_BUCKET,
+    publicUrl: String(options.mediaPublicUrl ?? env.S3_MEDIA_PUBLIC_URL).replace(/\/+$/, ''),
+  };
+}
+
+export function isMediaConfigured(options = {}) {
+  const media = getMediaOptions(options);
+  return Boolean(media.publicUrl) && isS3Configured(media);
+}
+
+/** Public URL of a media key (`<S3_MEDIA_PUBLIC_URL>/<key>`). */
+export function mediaPublicUrl(storageKey, options = {}) {
+  if (!isSafeStorageKey(storageKey)) throw ApiError.badRequest('Invalid storage key');
+  const { publicUrl } = getMediaOptions(options);
+  return `${publicUrl}/${storageKey.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+/** Media key for a URL served from S3_MEDIA_PUBLIC_URL, or null for any other URL. */
+export function mediaKeyFromUrl(url, options = {}) {
+  const { publicUrl } = getMediaOptions(options);
+  if (!publicUrl || typeof url !== 'string' || !url.startsWith(`${publicUrl}/`)) return null;
+  try {
+    return url
+      .slice(publicUrl.length + 1)
+      .split('?')[0]
+      .split('/')
+      .map(decodeURIComponent)
+      .join('/');
+  } catch {
+    return '';
+  }
+}
+
+/** Presigned PUT for a thumbnail / preview image in the seller's own media namespace. */
+export async function createPresignedImageUpload(
+  { sellerId, fileName, mimeType, sizeBytes, purpose = 'thumbnail', expiresInSeconds = env.STORAGE_PRESIGN_TTL_SECONDS },
+  options = {},
+) {
+  const media = getMediaOptions(options);
+  if (!isMediaConfigured(options)) {
+    throw new ApiError(503, 'Product image storage is not configured; use an external https image URL instead');
+  }
+  const safeName = sanitizeFileName(fileName);
+  const maxBytes = options.maxBytes ?? getMaxImageBytes();
+  const { mimeType: contentType } = validateImageFile({ fileName: safeName, mimeType, sizeBytes, maxBytes });
+  const storageKey = `${sellerMediaPrefix(sellerId)}${crypto.randomUUID()}-${safeName}`;
+  const url = `${buildS3ObjectUrl(storageKey, media)}?X-Amz-Expires=${expiresInSeconds}`;
+  const client = options.awsClient ?? createAwsClient(media);
+  const signed = await client.sign(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': contentType },
+    aws: { signQuery: true },
+  });
+  return {
+    purpose,
+    fileName: safeName,
+    storageKey,
+    sizeBytes,
+    mimeType: contentType,
+    uploadUrl: signed.url,
+    method: 'PUT',
+    headers: { 'Content-Type': contentType },
+    maxSizeBytes: maxBytes,
+    expiresIn: expiresInSeconds,
+    publicUrl: mediaPublicUrl(storageKey, media),
+  };
+}
+
+/** Confirm an uploaded image: own namespace, exists, real image type, within limit (else deleted). */
+export async function confirmSellerImageUpload({ storageKey, sellerId }, options = {}) {
+  assertSellerOwnsMediaKey(storageKey, sellerId);
+  if (!isMediaConfigured(options)) throw new ApiError(503, 'Product image storage is not configured');
+  const media = getMediaOptions(options);
+  const object = await headPrivateObject(storageKey, media);
+  if (!object) throw ApiError.notFound('Upload not found: PUT the image to the presigned uploadUrl first');
+  const fileName = fileNameFromStorageKey(storageKey);
+  try {
+    const { mimeType } = validateImageFile({
+      fileName,
+      mimeType: object.mimeType,
+      sizeBytes: object.sizeBytes,
+      maxBytes: options.maxBytes ?? getMaxImageBytes(),
+    });
+    return { kind: 'image', fileName, storageKey, sizeBytes: object.sizeBytes, mimeType, url: mediaPublicUrl(storageKey, media) };
+  } catch (err) {
+    await deletePrivateFile(storageKey, media).catch(() => false);
+    throw err;
+  }
+}
+
+/**
+ * Check product image URLs before saving. External http(s) URLs keep working
+ * (existing contract). URLs on our media domain must point into the product
+ * owner's namespace and, when new, to an object that exists.
+ */
+export async function verifyProductImageUrls(urls, { sellerId, existingUrls = [] } = {}, options = {}) {
+  const known = new Set(existingUrls.filter(Boolean));
+  const media = getMediaOptions(options);
+  for (const url of urls) {
+    if (!url || known.has(url)) continue;
+    const key = mediaKeyFromUrl(url, media);
+    if (key === null) continue;
+    assertSellerOwnsMediaKey(key, sellerId);
+    assertAllowedImageExtension(key);
+    if (isMediaConfigured(options) && !(await headPrivateObject(key, media))) {
+      throw ApiError.badRequest('Product image was not found in storage; upload and confirm it first');
+    }
+  }
 }
 
 /** Create a short-lived R2/S3 presigned GET URL with attachment disposition. */

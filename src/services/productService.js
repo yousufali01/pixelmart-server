@@ -5,7 +5,7 @@ import { Category } from '../models/Category.js';
 import { Product } from '../models/Product.js';
 import { User } from '../models/User.js';
 import { syncCategoryProductCount } from './categoryService.js';
-import { verifyProductFiles } from './storageService.js';
+import { verifyProductFiles, verifyProductImageUrls } from './storageService.js';
 import { ApiError } from '../utils/ApiError.js';
 import { getPagination, buildMeta } from '../utils/pagination.js';
 import { slugify } from '../utils/slug.js';
@@ -324,11 +324,29 @@ export async function getSellerProductById(id) {
   return privateProduct(doc);
 }
 
-/** Create a product owned by `sellerId`. Category must exist; status is draft or pending_review. */
+function imageUrlsOf(doc) {
+  return [doc.thumbnailUrl, ...(doc.galleryUrls ?? []), doc.previewUrl].filter(Boolean);
+}
+
+/** Every product outside `draft` must deliver at least one digital file. */
+function assertHasDigitalFiles(files, action = 'submit a product for review') {
+  if (!Array.isArray(files) || files.length === 0) {
+    throw ApiError.badRequest(`At least one digital file is required to ${action}`);
+  }
+}
+
+/**
+ * Create a product owned by `sellerId`. Category must exist; status is draft
+ * or pending_review (never approved — only an admin can approve). Non-draft
+ * products need at least one private digital file.
+ */
 export async function createProduct({ sellerId, data }) {
   await assertCategoryExists(data.category);
   // Ownership + type checks on attached storage keys (and real object metadata with R2/S3).
+  const status = data.status === 'draft' ? 'draft' : 'pending_review';
+  if (status !== 'draft') assertHasDigitalFiles(data.files);
   const files = await verifyProductFiles(data.files ?? [], { sellerId });
+  await verifyProductImageUrls(imageUrlsOf(data), { sellerId });
   const slug = await resolveProductSlug(data.title, data.slug);
 
   const [created] = await Product.create([
@@ -347,15 +365,20 @@ export async function createProduct({ sellerId, data }) {
       files,
       version: data.version ?? '1.0.0',
       changelog: data.changelog ?? '',
-      status: data.status ?? 'pending_review',
+      status,
     },
   ]);
 
   return privateProduct(created.toObject());
 }
 
-/** Update whitelisted metadata on a non-archived product (ownership already checked). */
-export async function updateProduct({ id, data }) {
+/**
+ * Update whitelisted metadata on a non-archived product (ownership already checked).
+ * Editing an approved product sends it back to `pending_review`, so sellers
+ * cannot change a live listing without moderation. An admin editing someone
+ * else's product keeps its status.
+ */
+export async function updateProduct({ id, data, actor = {} }) {
   const existing = await getRawProductById(id);
   if (!existing) throw ApiError.notFound('Product not found');
   if (existing.status === 'archived') {
@@ -372,6 +395,9 @@ export async function updateProduct({ id, data }) {
     throw ApiError.badRequest('Sale price must be less than regular price');
   }
 
+  if (data.files !== undefined && existing.status !== 'draft') {
+    assertHasDigitalFiles(data.files, 'keep a submitted product');
+  }
   if (data.files !== undefined) {
     // New keys must live in the product owner's namespace (an admin editing
     // someone's product cannot attach other sellers' assets either).
@@ -379,6 +405,18 @@ export async function updateProduct({ id, data }) {
       ...data,
       files: await verifyProductFiles(data.files, { sellerId: existing.sellerId, existingFiles: existing.files ?? [] }),
     };
+  }
+
+  const imageFieldsChanged = ['thumbnailUrl', 'galleryUrls', 'previewUrl'].some((key) => data[key] !== undefined);
+  if (imageFieldsChanged) {
+    await verifyProductImageUrls(
+      imageUrlsOf({
+        thumbnailUrl: data.thumbnailUrl ?? existing.thumbnailUrl,
+        galleryUrls: data.galleryUrls ?? existing.galleryUrls,
+        previewUrl: data.previewUrl !== undefined ? data.previewUrl : existing.previewUrl,
+      }),
+      { sellerId: existing.sellerId, existingUrls: imageUrlsOf(existing) },
+    );
   }
 
   const update = {};
@@ -402,13 +440,19 @@ export async function updateProduct({ id, data }) {
     update.previewUrl = data.previewUrl ? data.previewUrl : null;
   }
 
+  const actingForOtherSeller = actor.isAdmin && String(actor.userId) !== String(existing.sellerId);
+  const requeue = existing.status === 'approved' && !actingForOtherSeller;
+  if (requeue) update.status = 'pending_review';
+
   const updated = await Product.findByIdAndUpdate(
     existing._id,
     { $set: update },
     { returnDocument: 'after', runValidators: true },
   ).lean();
 
-  if (data.category !== undefined && data.category !== existing.category && existing.status === 'approved') {
+  if (requeue) {
+    await Promise.all([syncCategoryProductCount(existing.category), syncCategoryProductCount(updated.category)]);
+  } else if (data.category !== undefined && data.category !== existing.category && existing.status === 'approved') {
     await Promise.all([syncCategoryProductCount(existing.category), syncCategoryProductCount(data.category)]);
   }
 
@@ -422,6 +466,8 @@ export async function submitProduct(id) {
   if (!['draft', 'rejected'].includes(existing.status)) {
     throw ApiError.conflict(`Cannot submit a product with status "${existing.status}"`);
   }
+
+  assertHasDigitalFiles(existing.files);
 
   const updated = await Product.findByIdAndUpdate(
     existing._id,
@@ -486,6 +532,12 @@ export async function approveProduct({ id, adminId, note = '' }) {
   if (!existing) throw ApiError.notFound('Product not found');
   if (existing.status === 'approved') throw ApiError.conflict('Product is already approved');
   if (existing.status === 'archived') throw ApiError.conflict('Archived products cannot be approved');
+  if (String(existing.sellerId) === String(adminId)) {
+    throw ApiError.forbidden('You cannot approve your own product; another admin must review it');
+  }
+  if (!Array.isArray(existing.files) || existing.files.length === 0) {
+    throw ApiError.conflict('Products without digital files cannot be approved');
+  }
 
   const updated = await Product.findByIdAndUpdate(
     existing._id,

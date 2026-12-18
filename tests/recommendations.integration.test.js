@@ -39,7 +39,14 @@ async function loginAs(email, password = DEMO_PASSWORD) {
 }
 
 async function createProduct(sellerToken, payload, approve = true) {
-  const created = await request(app).post('/api/v1/seller/products').set(bearer(sellerToken)).send(payload);
+  // Submitted products must ship at least one digital file in the seller's own namespace.
+  const files = payload.files ?? [
+    { fileName: 'asset.zip', storageKey: `private/sellers/${seller1.user.id}/asset.zip`, sizeBytes: 1024 },
+  ];
+  const created = await request(app)
+    .post('/api/v1/seller/products')
+    .set(bearer(sellerToken))
+    .send({ ...payload, files });
   expect(created.status).toBe(201);
   if (!approve) return created.body.data;
   const approved = await request(app)

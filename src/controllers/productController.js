@@ -69,7 +69,11 @@ export async function createSeller(req, res) {
 /** PATCH /v1/seller/products/:id — seller updates whitelisted fields on own product. */
 export async function updateSeller(req, res) {
   const body = updateProductSchema.parse(req.body);
-  const product = await productService.updateProduct({ id: req.params.id, data: body });
+  const product = await productService.updateProduct({
+    id: req.params.id,
+    data: body,
+    actor: { userId: req.auth.userId, isAdmin: req.auth.role === 'admin' },
+  });
   return ok(res, product);
 }
 

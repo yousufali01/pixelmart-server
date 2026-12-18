@@ -2,11 +2,18 @@ import { z } from 'zod';
 import { isSafeStorageKey } from '../services/storageService.js';
 import { PRODUCT_SORT_KEYS } from '../services/productService.js';
 
+// http(s) only — z.url() alone also accepts javascript:/data: URLs, which the client renders.
+const httpUrl = (message) => z.url({ protocol: /^https?$/, message });
+
 const urlOrEmpty = z
-  .union([z.url('Must be a valid URL'), z.literal('')])
+  .union([httpUrl('Must be a valid http(s) URL'), z.literal('')])
   .refine((v) => v === '' || v.length <= 2048, { message: 'URL must be at most 2048 characters' });
 
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+// Stripe Checkout cannot charge less than $0.50, so cheaper products could never be bought.
+const MIN_PRICE = 0.5;
+const MIN_PRICE_MESSAGE = 'Price must be at least $0.50';
 
 export const productFileSchema = z.object({
   fileName: z.string().trim().min(1, 'File name is required').max(255),
@@ -39,10 +46,10 @@ export const createProductSchema = z
     description: z.string().trim().min(20, 'Description must be at least 20 characters').max(10000),
     category: z.string().trim().toLowerCase().min(2, 'Category is required').max(80),
     tags: tagsSchema.default([]),
-    price: z.number().finite().min(0, 'Price cannot be negative').max(100000),
-    salePrice: z.number().finite().min(0, 'Sale price cannot be negative').max(100000).nullable().optional(),
+    price: z.number().finite().min(MIN_PRICE, MIN_PRICE_MESSAGE).max(100000),
+    salePrice: z.number().finite().min(MIN_PRICE, `Sale ${MIN_PRICE_MESSAGE.toLowerCase()}`).max(100000).nullable().optional(),
     thumbnailUrl: urlOrEmpty.default(''),
-    galleryUrls: z.array(z.url('Gallery items must be valid URLs').max(2048)).max(12).default([]),
+    galleryUrls: z.array(httpUrl('Gallery items must be valid http(s) URLs').max(2048)).max(12).default([]),
     previewUrl: urlOrEmpty.nullable().optional(),
     files: z.array(productFileSchema).max(20).default([]),
     version: z.string().trim().min(1).max(40).default('1.0.0'),
@@ -53,6 +60,10 @@ export const createProductSchema = z
   .refine((v) => v.salePrice == null || v.salePrice < v.price, {
     message: 'Sale price must be less than regular price',
     path: ['salePrice'],
+  })
+  .refine((v) => v.status === 'draft' || v.files.length > 0, {
+    message: 'At least one digital file is required to submit a product for review',
+    path: ['files'],
   });
 
 export const updateProductSchema = z
@@ -61,10 +72,10 @@ export const updateProductSchema = z
     description: z.string().trim().min(20, 'Description must be at least 20 characters').max(10000).optional(),
     category: z.string().trim().toLowerCase().min(2).max(80).optional(),
     tags: tagsSchema.optional(),
-    price: z.number().finite().min(0, 'Price cannot be negative').max(100000).optional(),
-    salePrice: z.number().finite().min(0, 'Sale price cannot be negative').max(100000).nullable().optional(),
+    price: z.number().finite().min(MIN_PRICE, MIN_PRICE_MESSAGE).max(100000).optional(),
+    salePrice: z.number().finite().min(MIN_PRICE, `Sale ${MIN_PRICE_MESSAGE.toLowerCase()}`).max(100000).nullable().optional(),
     thumbnailUrl: urlOrEmpty.optional(),
-    galleryUrls: z.array(z.url('Gallery items must be valid URLs').max(2048)).max(12).optional(),
+    galleryUrls: z.array(httpUrl('Gallery items must be valid http(s) URLs').max(2048)).max(12).optional(),
     previewUrl: urlOrEmpty.nullable().optional(),
     files: z.array(productFileSchema).max(20).optional(),
     version: z.string().trim().min(1).max(40).optional(),

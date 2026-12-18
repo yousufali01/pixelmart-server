@@ -35,10 +35,12 @@ See `.env.example` for all supported variables:
 - **Auth:** `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `JWT_ACCESS_SECRET`, `JWT_ACCESS_TTL`, `JWT_DOWNLOAD_SECRET`, `JWT_DOWNLOAD_TTL`
 - **Google OAuth:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (optional; `BETTER_AUTH_URL` must be the browser-facing frontend origin that proxies `/api/auth/*`)
 - **Rate Limits:** `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX`, `CHECKOUT_RATE_LIMIT_MAX`, `AI_RATE_LIMIT_MAX`
-- **Private Storage:** `STORAGE_PROVIDER` (`local` or `s3`), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE`, `LOCAL_UPLOAD_DIR`, `STORAGE_MAX_UPLOAD_MB`, `STORAGE_PRESIGN_TTL_SECONDS`
+- **Private Storage:** `STORAGE_PROVIDER` (`local` or `s3`), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE`, `LOCAL_UPLOAD_DIR`, `STORAGE_MAX_UPLOAD_MB`, `STORAGE_PRESIGN_TTL_SECONDS`, `STORAGE_MAX_IMAGE_MB`, `S3_MEDIA_BUCKET`, `S3_MEDIA_PUBLIC_URL`
   - **Production:** set `STORAGE_PROVIDER=s3` with all `S3_*` values (Cloudflare R2: `S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`, `S3_REGION=auto`). Without them, uploads and downloads return `503` on Vercel / `NODE_ENV=production`; local disk is never used there.
   - **Upload flow:** `POST /api/v1/seller/uploads/presign` → `PUT` the file to `uploadUrl` with the returned `headers` → `POST /api/v1/seller/uploads/confirm { storageKey }` → attach the returned file object in `files[]` on the product. Multipart `POST /api/v1/seller/uploads` is for local development and small files (Vercel limits request bodies to ~4.5 MB).
-  - **R2 bucket CORS:** allow `PUT` with the `Content-Type` header from the client origin(s) so browsers can upload directly.
+  - **Product images:** presign with `purpose: "thumbnail"` or `"preview"` (png, jpg, webp, avif, gif; real image MIME required; `STORAGE_MAX_IMAGE_MB`). They go to the public `S3_MEDIA_BUCKET` and `confirm` returns a `url` (under `S3_MEDIA_PUBLIC_URL`) for `thumbnailUrl` / `galleryUrls`. Digital files (`purpose: "file"`, the default) stay private.
+  - **Submission rules:** products are created as `pending_review` (or `draft`) and need at least one digital file unless saved as a draft; only an admin who is not the seller can approve; editing an approved product sends it back to `pending_review`.
+  - **R2 bucket CORS:** allow `PUT` with the `Content-Type` header from the client origin(s) on both buckets so browsers can upload directly.
 - **Stripe:** `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`
 - **AI Recommendations:** `AI_PROVIDER` (`keyword` | `embedding` | `llm`), `AI_API_KEY`, `AI_API_BASE_URL`, `AI_MODEL`, `AI_TIMEOUT_MS`
 
