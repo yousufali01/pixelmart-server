@@ -5,6 +5,7 @@ import { Category } from '../models/Category.js';
 import { Product } from '../models/Product.js';
 import { User } from '../models/User.js';
 import { syncCategoryProductCount } from './categoryService.js';
+import { verifyProductFiles } from './storageService.js';
 import { ApiError } from '../utils/ApiError.js';
 import { getPagination, buildMeta } from '../utils/pagination.js';
 import { slugify } from '../utils/slug.js';
@@ -326,6 +327,8 @@ export async function getSellerProductById(id) {
 /** Create a product owned by `sellerId`. Category must exist; status is draft or pending_review. */
 export async function createProduct({ sellerId, data }) {
   await assertCategoryExists(data.category);
+  // Ownership + type checks on attached storage keys (and real object metadata with R2/S3).
+  const files = await verifyProductFiles(data.files ?? [], { sellerId });
   const slug = await resolveProductSlug(data.title, data.slug);
 
   const [created] = await Product.create([
@@ -341,7 +344,7 @@ export async function createProduct({ sellerId, data }) {
       thumbnailUrl: data.thumbnailUrl ?? '',
       galleryUrls: data.galleryUrls ?? [],
       previewUrl: data.previewUrl ? data.previewUrl : null,
-      files: data.files ?? [],
+      files,
       version: data.version ?? '1.0.0',
       changelog: data.changelog ?? '',
       status: data.status ?? 'pending_review',
@@ -367,6 +370,15 @@ export async function updateProduct({ id, data }) {
   const nextSalePrice = data.salePrice !== undefined ? data.salePrice : existing.salePrice;
   if (nextSalePrice !== null && nextSalePrice !== undefined && nextSalePrice >= nextPrice) {
     throw ApiError.badRequest('Sale price must be less than regular price');
+  }
+
+  if (data.files !== undefined) {
+    // New keys must live in the product owner's namespace (an admin editing
+    // someone's product cannot attach other sellers' assets either).
+    data = {
+      ...data,
+      files: await verifyProductFiles(data.files, { sellerId: existing.sellerId, existingFiles: existing.files ?? [] }),
+    };
   }
 
   const update = {};

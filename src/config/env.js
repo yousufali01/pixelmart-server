@@ -68,6 +68,10 @@ const envSchema = z.object({
     .default('true')
     .transform((v) => v === 'true'),
   LOCAL_UPLOAD_DIR: z.string().min(1).default('uploads'),
+  // Largest file a seller may upload directly to R2/S3 via a presigned URL (MB).
+  STORAGE_MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(5120).default(200),
+  // Lifetime of presigned upload URLs (seconds).
+  STORAGE_PRESIGN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(300),
 
   // Stripe — optional until Phase 4; config/stripe.js asserts them at payment init
   STRIPE_SECRET_KEY: z.string().default(''),

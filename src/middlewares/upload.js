@@ -1,23 +1,9 @@
-import path from 'node:path';
 import multer from 'multer';
 import { ApiError } from '../utils/ApiError.js';
+import { MAX_MULTIPART_FILE_BYTES, validateAssetFile } from '../services/filePolicy.js';
 
-const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB per asset
+const MAX_FILE_SIZE_BYTES = MAX_MULTIPART_FILE_BYTES; // memory-buffered; Vercel caps bodies at ~4.5 MB anyway
 const MAX_FILES_PER_REQUEST = 5;
-
-const BLOCKED_EXTENSIONS = new Set([
-  '.exe',
-  '.bat',
-  '.cmd',
-  '.com',
-  '.msi',
-  '.sh',
-  '.ps1',
-  '.vbs',
-  '.scr',
-  '.dll',
-  '.pif',
-]);
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -26,11 +12,13 @@ const upload = multer({
     files: MAX_FILES_PER_REQUEST,
   },
   fileFilter(_req, file, cb) {
-    const ext = path.extname(file.originalname || '').toLowerCase();
-    if (BLOCKED_EXTENSIONS.has(ext)) {
-      return cb(ApiError.badRequest(`Executable file type "${ext}" is not allowed`));
+    // Allowlist (extension + declared MIME); size is re-checked after buffering.
+    try {
+      validateAssetFile({ fileName: file.originalname, mimeType: file.mimetype });
+      return cb(null, true);
+    } catch (err) {
+      return cb(err);
     }
-    return cb(null, true);
   },
 });
 

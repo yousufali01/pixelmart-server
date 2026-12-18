@@ -29,7 +29,10 @@ async function loginAs(email, password = DEMO_PASSWORD) {
   return { token: res.body.data.accessToken, user: res.body.data.user };
 }
 
-function sampleProductPayload(overrides = {}) {
+const storageKeyFor = (owner, name = 'aurora-ui-kit.fig') => `private/sellers/${owner.user.id}/${name}`;
+
+/** Product payload whose file lives in `owner`'s storage namespace (enforced by the API). */
+function sampleProductPayload(overrides = {}, owner = seller1) {
   return {
     title: 'Aurora SaaS UI Kit',
     description: 'Comprehensive Figma and React SaaS component library with dark mode tokens.',
@@ -43,7 +46,7 @@ function sampleProductPayload(overrides = {}) {
     files: [
       {
         fileName: 'aurora-ui-kit.fig',
-        storageKey: 'private/sellers/s1/aurora-ui-kit.fig',
+        storageKey: storageKeyFor(owner),
         sizeBytes: 12_400_000,
         mimeType: 'application/octet-stream',
       },
@@ -205,7 +208,7 @@ describe('Seller product CRUD, ownership & Admin moderation', () => {
     draftProduct = createRes.body.data;
     expect(draftProduct.status).toBe('draft');
     expect(draftProduct.tags).toEqual(['figma', 'saas', 'ui-kit']);
-    expect(draftProduct.files[0].storageKey).toBe('private/sellers/s1/aurora-ui-kit.fig');
+    expect(draftProduct.files[0].storageKey).toBe(storageKeyFor(seller1));
     expect(draftProduct.fileSummary).toEqual({ count: 1, totalSizeBytes: 12_400_000 });
 
     const submitRes = await request(app)
@@ -342,7 +345,7 @@ describe('Seller product CRUD, ownership & Admin moderation', () => {
     const extra = await request(app)
       .post('/api/v1/seller/products')
       .set(bearer(seller2.token))
-      .send(sampleProductPayload({ title: 'NextJS Starter Boilerplate', category: 'code-templates', price: 79 }));
+      .send(sampleProductPayload({ title: 'NextJS Starter Boilerplate', category: 'code-templates', price: 79 }, seller2));
     expect(extra.status).toBe(201);
     const extraId = extra.body.data.id;
 
@@ -404,7 +407,7 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
           tags: ['stripe', 'saas', 'nextjs'],
           price: 99,
           salePrice: 79,
-        }),
+        }, seller2),
         salesCount: 45,
         ratingAvg: 4.2,
         featured: false,
@@ -418,7 +421,7 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
           tags: ['design-system', 'tokens'],
           price: 59,
           salePrice: null,
-        }),
+        }, seller2),
         salesCount: 10,
         ratingAvg: 3.5,
         featured: false,
@@ -610,5 +613,101 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
 
     const missing = await request(app).get(`/api/v1/products/${new mongoose.Types.ObjectId()}/reviews`);
     expect(missing.status).toBe(404);
+  });
+});
+
+describe('Private asset storage: namespaces, file policy, presign/confirm', () => {
+  it("rejects attaching another seller's storage key on create and update (403)", async () => {
+    const foreign = await request(app)
+      .post('/api/v1/seller/products')
+      .set(bearer(seller1.token))
+      .send(sampleProductPayload({ title: 'Stolen Asset Kit', category: '3d-icons', salePrice: null }, seller2));
+    expect(foreign.status).toBe(403);
+
+    const own = await request(app)
+      .post('/api/v1/seller/products')
+      .set(bearer(seller1.token))
+      .send(sampleProductPayload({ title: 'Own Asset Kit', category: '3d-icons', salePrice: null, status: 'draft' }));
+    expect(own.status).toBe(201);
+
+    const swap = await request(app)
+      .patch(`/api/v1/seller/products/${own.body.data.id}`)
+      .set(bearer(seller1.token))
+      .send({ files: [{ fileName: 'kit.zip', storageKey: storageKeyFor(seller2, 'kit.zip'), sizeBytes: 10 }] });
+    expect(swap.status).toBe(403);
+
+    // An admin editing the seller's product may still only reference that seller's namespace.
+    const adminSwap = await request(app)
+      .patch(`/api/v1/seller/products/${own.body.data.id}`)
+      .set(bearer(admin.token))
+      .send({ files: [{ fileName: 'kit.zip', storageKey: storageKeyFor(admin, 'kit.zip'), sizeBytes: 10 }] });
+    expect(adminSwap.status).toBe(403);
+
+    const keep = await request(app)
+      .patch(`/api/v1/seller/products/${own.body.data.id}`)
+      .set(bearer(seller1.token))
+      .send({ files: own.body.data.files });
+    expect(keep.status).toBe(200);
+  });
+
+  it('rejects disallowed file types and mismatched MIME types (400)', async () => {
+    const exe = await request(app)
+      .post('/api/v1/seller/products')
+      .set(bearer(seller1.token))
+      .send(
+        sampleProductPayload({
+          title: 'Bad Type Kit',
+          category: '3d-icons',
+          salePrice: null,
+          files: [{ fileName: 'setup.exe', storageKey: storageKeyFor(seller1, 'setup.exe'), sizeBytes: 10 }],
+        }),
+      );
+    expect(exe.status).toBe(400);
+
+    const mime = await request(app)
+      .post('/api/v1/seller/products')
+      .set(bearer(seller1.token))
+      .send(
+        sampleProductPayload({
+          title: 'Bad Mime Kit',
+          category: '3d-icons',
+          salePrice: null,
+          files: [{ fileName: 'kit.zip', storageKey: storageKeyFor(seller1, 'kit.zip'), sizeBytes: 10, mimeType: 'text/html' }],
+        }),
+      );
+    expect(mime.status).toBe(400);
+
+    const upload = await request(app)
+      .post('/api/v1/seller/uploads')
+      .set(bearer(seller1.token))
+      .attach('file', Buffer.from('MZ'), { filename: 'virus.exe', contentType: 'application/x-msdownload' });
+    expect(upload.status).toBe(400);
+  });
+
+  it('presign/confirm are seller-only, namespace-checked, and 503 without R2/S3', async () => {
+    const buyerPresign = await request(app)
+      .post('/api/v1/seller/uploads/presign')
+      .set(bearer(buyer.token))
+      .send({ fileName: 'kit.zip', mimeType: 'application/zip', sizeBytes: 100 });
+    expect(buyerPresign.status).toBe(403);
+
+    const presign = await request(app)
+      .post('/api/v1/seller/uploads/presign')
+      .set(bearer(seller1.token))
+      .send({ fileName: 'kit.zip', mimeType: 'application/zip', sizeBytes: 100 });
+    expect(presign.status).toBe(503);
+    expect(presign.body.message).toMatch(/not configured/);
+
+    const foreignConfirm = await request(app)
+      .post('/api/v1/seller/uploads/confirm')
+      .set(bearer(seller1.token))
+      .send({ storageKey: storageKeyFor(seller2, 'kit.zip') });
+    expect(foreignConfirm.status).toBe(403);
+
+    const missingConfirm = await request(app)
+      .post('/api/v1/seller/uploads/confirm')
+      .set(bearer(seller1.token))
+      .send({ storageKey: storageKeyFor(seller1, 'never-uploaded.zip') });
+    expect(missingConfirm.status).toBe(404);
   });
 });

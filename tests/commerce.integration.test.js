@@ -137,6 +137,14 @@ beforeAll(async () => {
     files: [uploadedFile],
   });
 
+  // Each seller attaches only assets from their own storage namespace.
+  const upRes2 = await request(app)
+    .post('/api/v1/seller/uploads')
+    .set(bearer(seller2.token))
+    .attach('files', uploadedAssetBytes, { filename: 'saas-starter.zip', contentType: 'application/zip' });
+  expect(upRes2.status).toBe(201);
+  const seller2File = upRes2.body.data.files[0];
+
   product2 = await createApprovedProduct(seller2.token, {
     title: 'Next SaaS Boilerplate',
     description: 'Production SaaS template with Stripe checkout and auth wiring.',
@@ -146,8 +154,8 @@ beforeAll(async () => {
     files: [
       {
         fileName: 'saas-starter.zip',
-        storageKey: uploadedFile.storageKey, // reuse valid local file for stream testing
-        sizeBytes: uploadedFile.sizeBytes,
+        storageKey: seller2File.storageKey,
+        sizeBytes: seller2File.sizeBytes,
         mimeType: 'application/zip',
       },
     ],

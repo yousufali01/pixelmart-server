@@ -82,7 +82,7 @@ beforeAll(async () => {
     category: 'ui-kits-figma',
     tags: ['figma', 'dark-mode', 'saas', 'dashboard'],
     price: 49,
-    files: [{ fileName: 'aurora.fig', storageKey: 'private/sellers/s1/aurora.fig', sizeBytes: 1024 }],
+    files: [{ fileName: 'aurora.fig', storageKey: `private/sellers/${seller1.user.id}/aurora.fig`, sizeBytes: 1024 }],
   });
 
   approvedSaasKit = await createProduct(seller1.token, {
