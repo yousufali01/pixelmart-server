@@ -68,6 +68,9 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
   authInstance = betterAuth({
     appName: 'PixelMart',
     secret: env.BETTER_AUTH_SECRET,
+    // Must be the browser-facing origin (the frontend that proxies /api/auth/*).
+    // Otherwise the OAuth state cookie is stored on one host while Google's
+    // callback lands on another, causing state_mismatch.
     baseURL: env.BETTER_AUTH_URL,
     // Browser clients from these origins pass Better Auth's CSRF origin check.
     trustedOrigins,

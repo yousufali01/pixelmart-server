@@ -33,6 +33,7 @@ See `.env.example` for all supported variables:
 - **Core:** `NODE_ENV`, `PORT`, `LOG_LEVEL`, `CLIENT_ORIGIN`
 - **MongoDB:** `MONGO_URI`, `MONGODB_DB_NAME`
 - **Auth:** `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `JWT_ACCESS_SECRET`, `JWT_ACCESS_TTL`, `JWT_DOWNLOAD_SECRET`, `JWT_DOWNLOAD_TTL`
+- **Google OAuth:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (optional; `BETTER_AUTH_URL` must be the browser-facing frontend origin that proxies `/api/auth/*`)
 - **Rate Limits:** `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX`, `CHECKOUT_RATE_LIMIT_MAX`, `AI_RATE_LIMIT_MAX`
 - **Private Storage:** `STORAGE_PROVIDER` (`local` or `s3`), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE`, `LOCAL_UPLOAD_DIR`
 - **Stripe:** `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`
@@ -89,3 +90,4 @@ npm test
 
 - Entrypoint: `api/index.js` + `vercel.json` (rewrites `/(.*)` → `/api`).
 - Ensure all required environment variables from `.env.example` are configured in Vercel Project Settings, and allow Vercel's IP access (`0.0.0.0/0`) in MongoDB Atlas Network Access.
+- **Google OAuth:** `BETTER_AUTH_URL` on the server must be the browser-facing frontend origin (for example `https://pixelmartclient.vercel.app`), because the Next.js client proxies `/api/auth/*` to this server on that origin. The Google Cloud Console Authorized redirect URI must be `${BETTER_AUTH_URL}/api/auth/callback/google` (production: `https://pixelmartclient.vercel.app/api/auth/callback/google`; local: `http://localhost:3000/api/auth/callback/google`).
