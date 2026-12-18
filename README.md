@@ -32,7 +32,7 @@ Fill in `.env` (generate secrets with `node -e "console.log(require('crypto').ra
 See `.env.example` for all supported variables:
 - **Core:** `NODE_ENV`, `PORT`, `LOG_LEVEL`, `CLIENT_ORIGIN`
 - **MongoDB:** `MONGO_URI`, `MONGODB_DB_NAME`
-- **Auth:** `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `JWT_ACCESS_SECRET`, `JWT_ACCESS_TTL`, `JWT_DOWNLOAD_SECRET`, `JWT_DOWNLOAD_TTL`
+- **Auth:** `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `JWT_ACCESS_SECRET`, `JWT_ACCESS_TTL`, `JWT_DOWNLOAD_SECRET`, `JWT_DOWNLOAD_TTL`, `API_PUBLIC_URL` (optional; origin used for absolute download links)
 - **Google OAuth:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (optional; `BETTER_AUTH_URL` must be the browser-facing frontend origin that proxies `/api/auth/*`)
 - **Rate Limits:** `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX`, `CHECKOUT_RATE_LIMIT_MAX`, `AI_RATE_LIMIT_MAX`
 - **Private Storage:** `STORAGE_PROVIDER` (`local` or `s3`), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE`, `LOCAL_UPLOAD_DIR`, `STORAGE_MAX_UPLOAD_MB`, `STORAGE_PRESIGN_TTL_SECONDS`, `STORAGE_MAX_IMAGE_MB`, `S3_MEDIA_BUCKET`, `S3_MEDIA_PUBLIC_URL`

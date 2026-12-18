@@ -40,6 +40,9 @@ const envSchema = z.object({
   JWT_ACCESS_SECRET: z.string().min(16, { message: 'must be at least 16 characters' }),
   JWT_ACCESS_TTL: z.string().regex(TTL_PATTERN.pattern, { message: TTL_PATTERN.message }),
   JWT_DOWNLOAD_SECRET: z.string().min(16, { message: 'must be at least 16 characters' }),
+  // Public origin of this API (e.g. https://api.example.com). Download links are
+  // absolute URLs on this origin; when empty, the request's own origin is used.
+  API_PUBLIC_URL: z.union([z.url({ protocol: /^https?$/ }), z.literal('')]).default(''),
   JWT_DOWNLOAD_TTL: z.string().regex(TTL_PATTERN.pattern, { message: TTL_PATTERN.message }).default('10m'),
 
   // CORS allowlist — comma-separated, e.g. "http://localhost:5173,https://app.pixelmart.dev"

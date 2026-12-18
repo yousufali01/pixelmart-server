@@ -22,6 +22,8 @@ const orderItemSchema = new mongoose.Schema({
   platformFee: { type: Number, required: true, min: 0 },
   sellerShare: { type: Number, required: true, min: 0 },
   fileKeys: { type: [orderFileSnapshotSchema], default: [] },
+  // Product version the fileKeys snapshot belongs to (updated when a new version is approved).
+  version: { type: String, default: '' },
   status: {
     type: String,
     enum: ['pending', 'paid', 'fulfilled', 'refunded'],

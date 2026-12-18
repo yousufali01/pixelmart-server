@@ -24,7 +24,9 @@ export async function mintToken(req, res) {
     itemId: req.params.itemId,
     userId: req.auth.userId,
     fileIndex,
+    requestOrigin: `${req.protocol}://${req.get('host')}`,
   });
+  res.setHeader('Cache-Control', 'no-store');
   return ok(res, result);
 }
 
@@ -43,7 +45,11 @@ export async function deliver(req, res) {
     callerUserId,
   });
 
+  // The token is in the URL: never cache it or leak it via Referer.
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   if (delivery.mode === 'redirect') {
+    // Short-lived (120s) presigned R2/S3 URL, never a permanent object URL.
     return res.redirect(302, delivery.url);
   }
 
@@ -53,6 +59,5 @@ export async function deliver(req, res) {
   if (typeof delivery.sizeBytes === 'number') {
     res.setHeader('Content-Length', String(delivery.sizeBytes));
   }
-  res.setHeader('Cache-Control', 'no-store');
   return delivery.stream.pipe(res);
 }

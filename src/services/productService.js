@@ -15,6 +15,7 @@ import {
   verifyProductImageUrls,
 } from './storageService.js';
 import { validateAssetFile } from './filePolicy.js';
+import { syncPurchasedFilesForProduct } from './downloadService.js';
 import { logger } from '../utils/logger.js';
 import { ApiError } from '../utils/ApiError.js';
 import { getPagination, buildMeta } from '../utils/pagination.js';
@@ -636,6 +637,8 @@ export async function approveProduct({ id, adminId, note = '' }) {
   ).lean();
 
   await syncCategoryProductCount(existing.category);
+  // Buyers move to the newly approved files; links for the old version stop working.
+  await syncPurchasedFilesForProduct(updated);
   return privateProduct(updated);
 }
 

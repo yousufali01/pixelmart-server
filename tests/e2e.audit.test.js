@@ -225,7 +225,7 @@ describe('E2E Audit: Buyer → Seller App → Admin Approval → Product → Str
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => cb(null, Buffer.concat(chunks)));
     };
-    const dlRes = await request(app).get(mintRes.body.data.downloadUrl).buffer(true).parse(binaryParser);
+    const dlRes = await request(app).get(mintRes.body.data.downloadPath).buffer(true).parse(binaryParser);
     expect(dlRes.status).toBe(200);
     expect(Buffer.compare(dlRes.body, assetBytes)).toBe(0);
 

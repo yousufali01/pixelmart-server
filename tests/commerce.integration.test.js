@@ -424,10 +424,11 @@ describe('Stripe Checkout, Verified Webhooks, Idempotency & Download Security', 
       .set(bearer(buyer.token));
     expect(mintRes.status).toBe(200);
     minted = mintRes.body.data;
-    expect(minted.downloadUrl).toMatch(/^\/download\//);
+    expect(minted.downloadUrl).toMatch(/^https?:\/\/[^/]+\/download\//);
+    expect(minted.downloadPath).toMatch(/^\/download\//);
 
     // Foreign authenticated user cannot consume another user's token -> 403
-    const foreignConsume = await request(app).get(minted.downloadUrl).set(bearer(otherBuyer.token));
+    const foreignConsume = await request(app).get(minted.downloadPath).set(bearer(otherBuyer.token));
     expect(foreignConsume.status).toBe(403);
 
     // Buyer downloads via signed URL -> 200 & exact bytes
@@ -436,7 +437,7 @@ describe('Stripe Checkout, Verified Webhooks, Idempotency & Download Security', 
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => cb(null, Buffer.concat(chunks)));
     };
-    const dlRes = await request(app).get(minted.downloadUrl).buffer(true).parse(binaryParser);
+    const dlRes = await request(app).get(minted.downloadPath).buffer(true).parse(binaryParser);
     expect(dlRes.status).toBe(200);
     expect(dlRes.headers['content-disposition']).toContain('attachment');
     expect(Buffer.compare(dlRes.body, uploadedAssetBytes)).toBe(0);
@@ -480,7 +481,7 @@ describe('Stripe Checkout, Verified Webhooks, Idempotency & Download Security', 
     expect(refundRes.body.data.status).toBe('refunded');
 
     // Previously valid signed URL is now rejected with 403
-    const afterRefundDl = await request(app).get(minted.downloadUrl);
+    const afterRefundDl = await request(app).get(minted.downloadPath);
     expect(afterRefundDl.status).toBe(403);
 
     // Minting a new token is also rejected with 403

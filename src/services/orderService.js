@@ -126,6 +126,7 @@ export async function createOrder({ buyerId, items, billingDetails }) {
         sizeBytes: f.sizeBytes,
         mimeType: f.mimeType || 'application/octet-stream',
       })),
+      version: product.version ?? '',
       status: 'pending',
     });
   }
