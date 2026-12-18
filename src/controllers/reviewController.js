@@ -10,6 +10,12 @@ import {
 } from '../validators/reviewValidators.js';
 import { ok, created } from '../utils/response.js';
 
+/** GET /v1/reviews/recent — public latest published reviews across products. */
+export async function listRecent(req, res) {
+  const { items, meta } = await reviewService.listRecentReviews(req.query);
+  return ok(res, items, meta);
+}
+
 /** GET /v1/products/:id/reviews — public published reviews for a product. */
 export async function listByProduct(req, res) {
   const query = listProductReviewsQuerySchema.parse(req.query);

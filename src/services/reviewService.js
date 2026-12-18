@@ -90,6 +90,34 @@ export async function getRawReviewById(id) {
   return Review.findById(id).lean();
 }
 
+/**
+ * Public recent published reviews across all products, newest first.
+ * Returns only safe public reviewer and product fields (no emails, IDs, orders, etc.).
+ */
+export async function listRecentReviews(query = {}) {
+  const filter = { status: 'published' };
+  const pagination = getPagination(query, { defaultLimit: 6, maxLimit: 50 });
+
+  const [docs, total] = await Promise.all([
+    Review.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
+    Review.countDocuments(filter),
+  ]);
+
+  const hydrated = await hydrateReviews(docs, { includeBuyer: true, includeProduct: true });
+  const items = hydrated.map((review) => ({
+    id: review.id,
+    rating: review.rating,
+    comment: review.comment,
+    createdAt: review.createdAt,
+    buyer: review.buyer ? { name: review.buyer.name, image: review.buyer.image } : null,
+    product: review.product
+      ? { title: review.product.title, thumbnailUrl: review.product.thumbnailUrl }
+      : null,
+  }));
+
+  return { items, meta: buildMeta(total, pagination) };
+}
+
 /** Public published reviews for an approved product, paginated + rating summary. */
 export async function listProductReviews(productId, query = {}) {
   if (!mongoose.isValidObjectId(productId)) throw ApiError.notFound('Product not found');

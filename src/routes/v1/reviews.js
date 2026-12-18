@@ -23,6 +23,9 @@ const ownsReviewOrAdmin = requireOwnership(
   { allowAdmin: true },
 );
 
+// Public route must be registered before the router-level auth guard.
+router.get('/recent', asyncHandler(reviewController.listRecent));
+
 router.use(requireAuth);
 
 router.get('/mine', asyncHandler(reviewController.listMine));
