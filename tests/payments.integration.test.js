@@ -45,6 +45,7 @@ const fakeStripe = {
           return fake.idempotency.get(opts.idempotencyKey);
         }
         fake.createCalls += 1;
+        fake.lastCreateParams = params;
         const id = `cs_test_${fake.createCalls}_${Math.random().toString(36).slice(2, 8)}`;
         const amount = params.line_items.reduce((sum, li) => sum + li.price_data.unit_amount * li.quantity, 0);
         const session = {
@@ -588,5 +589,92 @@ describe('Earnings math', () => {
     expect(round(ordersStats.platformCommission + ordersStats.sellerNet)).toBeCloseTo(round(ordersStats.gmv), 1);
     expect(round(ordersStats.platformCommission / ordersStats.gmv)).toBeCloseTo(0.1, 2);
     expect(adminRes.body.data.payments.needsReview).toBeGreaterThan(0);
+  });
+});
+
+describe('Checkout return: GET /payments/session/:sessionId', () => {
+  const status = (sessionId, user = buyer) =>
+    request(app).get(`/api/v1/payments/session/${sessionId}`).set(bearer(user.token));
+
+  it('is owner-only, hides Stripe ids, and offers to resume an open session', async () => {
+    const order = await createOrder();
+    const co = await checkout(order.id);
+    const sessionId = co.body.data.sessionId;
+
+    expect((await request(app).get(`/api/v1/payments/session/${sessionId}`)).status).toBe(401);
+    expect((await status(sessionId, otherBuyer)).status).toBe(403);
+    expect((await status('cs_test_does_not_exist')).status).toBe(404);
+    expect((await status('not-a-session')).status).toBe(404);
+
+    const res = await status(sessionId);
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body.data).toMatchObject({
+      paymentId: co.body.data.paymentId,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      paymentStatus: 'requires_payment',
+      orderStatus: 'pending',
+      paidThisOrder: false,
+      amount: 49.99,
+      total: 49.99,
+      checkoutUrl: fake.sessions.get(sessionId).url,
+    });
+    expect(res.body.data.items).toEqual([
+      { id: order.items[0].id, title: product.title, unitPrice: 49.99, lineTotal: 49.99, quantity: 1 },
+    ]);
+    expect(JSON.stringify(res.body.data)).not.toMatch(/pi_test_/);
+    expect(res.body.data).not.toHaveProperty('stripeCheckoutSessionId');
+    expect((await status(sessionId, admin)).status).toBe(200);
+  });
+
+  it('confirms a paid session with Stripe before the webhook arrives, then the webhook is a no-op', async () => {
+    const order = await createOrder();
+    const co = await checkout(order.id);
+    const sessionId = co.body.data.sessionId;
+    Object.assign(fake.sessions.get(sessionId), { status: 'complete', payment_status: 'paid' });
+
+    const res = await status(sessionId);
+    expect(res.body.data).toMatchObject({ paymentStatus: 'succeeded', orderStatus: 'paid', paidThisOrder: true, checkoutUrl: null });
+    expect(res.body.data.paidAt).toBeTruthy();
+    const salesAfterSync = (await Product.findById(product.id).lean()).stats.salesCount;
+
+    const wh = await sendWebhook(signedEvent('checkout.session.completed', completedSession(sessionId)));
+    expect(wh.status).toBe(200);
+    expect(wh.body.data).toMatchObject({ duplicate: true, reason: 'already_fulfilled' });
+    expect((await Product.findById(product.id).lean()).stats.salesCount).toBe(salesAfterSync);
+    expect((await Order.findById(order.id).lean()).downloads).toHaveLength(1);
+  });
+
+  it('does not mark paid when Stripe says the session is still unpaid, and syncs expiry', async () => {
+    const order = await createOrder();
+    const co = await checkout(order.id);
+    const sessionId = co.body.data.sessionId;
+    Object.assign(fake.sessions.get(sessionId), { status: 'complete', payment_status: 'unpaid' });
+    expect((await status(sessionId)).body.data).toMatchObject({ paymentStatus: 'requires_payment', orderStatus: 'pending' });
+
+    fake.sessions.get(sessionId).status = 'expired';
+    const expired = (await status(sessionId)).body.data;
+    expect(expired).toMatchObject({ paymentStatus: 'expired', orderStatus: 'pending', checkoutUrl: null });
+  });
+
+  it('sends the order id to the cancel page (default and configured URLs)', async () => {
+    const saved = { s: env.STRIPE_SUCCESS_URL, c: env.STRIPE_CANCEL_URL };
+    try {
+      env.STRIPE_SUCCESS_URL = '';
+      env.STRIPE_CANCEL_URL = '';
+      const order = await createOrder();
+      await checkout(order.id);
+      expect(fake.lastCreateParams.cancel_url).toMatch(new RegExp(`/checkout/cancel\\?order_id=${order.id}$`));
+      expect(fake.lastCreateParams.success_url).toMatch(/\/checkout\/success\?session_id=\{CHECKOUT_SESSION_ID\}$/);
+
+      env.STRIPE_CANCEL_URL = 'https://shop.example.test/checkout/cancel?from=stripe';
+      const order2 = await createOrder();
+      await checkout(order2.id);
+      expect(fake.lastCreateParams.cancel_url).toBe(`https://shop.example.test/checkout/cancel?from=stripe&order_id=${order2.id}`);
+    } finally {
+      env.STRIPE_SUCCESS_URL = saved.s;
+      env.STRIPE_CANCEL_URL = saved.c;
+    }
   });
 });

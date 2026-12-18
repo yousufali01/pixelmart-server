@@ -22,6 +22,17 @@ export async function webhook(req, res) {
   return ok(res, result);
 }
 
+/** GET /v1/payments/session/:sessionId — buyer checks a Checkout Session after returning from Stripe. */
+export async function getSessionStatus(req, res) {
+  const result = await paymentService.getCheckoutSessionStatus({
+    sessionId: req.params.sessionId,
+    userId: req.auth.userId,
+    isAdmin: req.auth.role === 'admin',
+  });
+  res.setHeader('Cache-Control', 'no-store');
+  return ok(res, result);
+}
+
 /** GET /v1/payments/:id — payment record (owner or admin). */
 export async function getById(req, res) {
   const payment = await paymentService.getPaymentById(req.params.id, { asAdmin: req.auth.role === 'admin' });

@@ -71,11 +71,18 @@ export function sanitizePaymentForBuyer(doc) {
   };
 }
 
-function resolveCheckoutUrls() {
+/** Append query params to a URL without disturbing Stripe's `{CHECKOUT_SESSION_ID}` template. */
+function withQuery(url, params) {
+  const query = new URLSearchParams(params).toString();
+  return `${url}${url.includes('?') ? '&' : '?'}${query}`;
+}
+
+function resolveCheckoutUrls(orderId) {
   const origin = env.CORS_ORIGINS[0] || 'http://localhost:5173';
   return {
     successUrl: env.STRIPE_SUCCESS_URL || `${origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
-    cancelUrl: env.STRIPE_CANCEL_URL || `${origin}/checkout/cancel`,
+    // The cancel page gets the order id so it can show the order's real state.
+    cancelUrl: withQuery(env.STRIPE_CANCEL_URL || `${origin}/checkout/cancel`, { order_id: String(orderId) }),
   };
 }
 
@@ -163,7 +170,7 @@ export async function createCheckoutSession({ orderId, buyerId }) {
 
     const attempt = await Payment.countDocuments({ orderId: order._id });
     const paymentId = new mongoose.Types.ObjectId();
-    const { successUrl, cancelUrl } = resolveCheckoutUrls();
+    const { successUrl, cancelUrl } = resolveCheckoutUrls(order._id);
     const lineItems = order.items.map((item) => ({
       quantity: item.quantity,
       price_data: {
@@ -526,6 +533,11 @@ async function handleOrphanedPayment(event, { session, intentId, order, payment,
     return { received: true, orphaned: true, needsReview: true, reason, eventId: event.id };
   }
 
+  if (payment?.status === 'refunded' && payment.needsReview) {
+    // Already handled (webhook and success-page sync can both see the same session).
+    return { received: true, orphaned: true, duplicate: true, refunded: true, reason, eventId: event.id };
+  }
+
   let record = payment;
   if (!record) {
     record = (
@@ -723,6 +735,84 @@ async function processChargeRefunded(event) {
     await applyRefundTotal({ payment, refundedCents, dbSession, extraPaymentUpdate: extra });
   });
   return { received: true, duplicate: false, eventId: event.id, refunded: true };
+}
+
+/* ---------------------------------------------------- checkout return (buyer) */
+
+const SESSION_ID_PATTERN = /^cs_[A-Za-z0-9_]{1,250}$/;
+
+/**
+ * If our record still waits for payment, ask Stripe for the session and apply
+ * the same idempotent handlers the webhook uses, so the success page does not
+ * depend on webhook timing. Stripe API failures leave the current state as is.
+ */
+async function syncPendingSession(payment) {
+  if (payment.status !== 'requires_payment') return;
+  const stripe = getStripeClient();
+  if (typeof stripe.checkout?.sessions?.retrieve !== 'function') return;
+  let session;
+  try {
+    session = await stripe.checkout.sessions.retrieve(payment.stripeCheckoutSessionId);
+  } catch (err) {
+    logger.warn({ paymentId: String(payment._id), err: err?.message }, 'Could not retrieve Checkout Session');
+    return;
+  }
+  if (!session || session.id !== payment.stripeCheckoutSessionId) return;
+  const event = (type) => ({ id: `sync_${session.id}_${type}`, type, data: { object: session } });
+  if (session.status === 'complete' && session.payment_status === 'paid') {
+    await processCheckoutPaid(event('checkout.session.completed'));
+  } else if (session.status === 'expired') {
+    await processCheckoutExpired(event('checkout.session.expired'));
+  }
+}
+
+/**
+ * GET /payments/session/:sessionId — what the checkout success/cancel page
+ * shows. Buyer (or admin) only; Stripe identifiers are not returned.
+ */
+export async function getCheckoutSessionStatus({ sessionId, userId, isAdmin = false }) {
+  if (!SESSION_ID_PATTERN.test(String(sessionId || ''))) throw ApiError.notFound('Checkout session not found');
+  let payment = await Payment.findOne({ stripeCheckoutSessionId: sessionId }).lean();
+  if (!payment) throw ApiError.notFound('Checkout session not found');
+  if (!isAdmin && String(payment.buyerId) !== String(userId)) {
+    throw ApiError.forbidden('You do not own this checkout session');
+  }
+
+  await syncPendingSession(payment);
+  payment = await Payment.findById(payment._id).lean();
+  const order = await Order.findById(payment.orderId).lean();
+
+  const resumable =
+    payment.status === 'requires_payment' &&
+    payment.checkoutUrl &&
+    payment.checkoutExpiresAt &&
+    payment.checkoutExpiresAt.getTime() > Date.now();
+
+  return {
+    paymentId: String(payment._id),
+    orderId: String(payment.orderId),
+    orderNumber: order?.orderNumber ?? null,
+    paymentStatus: payment.status,
+    orderStatus: order?.status ?? null,
+    // True only when this session is the one that paid the order.
+    paidThisOrder: Boolean(order && String(order.paymentId) === String(payment._id) && order.paidAt),
+    amount: payment.amount,
+    currency: payment.currency ?? 'USD',
+    subtotal: order?.subtotal ?? null,
+    total: order?.total ?? null,
+    refundedAmount: payment.refund?.amount ?? 0,
+    failureMessage: payment.failureMessage || '',
+    items: (order?.items || []).map((i) => ({
+      id: String(i._id),
+      title: i.title,
+      unitPrice: i.unitPrice,
+      lineTotal: i.lineTotal,
+      quantity: i.quantity,
+    })),
+    paidAt: order?.paidAt ?? null,
+    checkoutExpiresAt: payment.checkoutExpiresAt ?? null,
+    checkoutUrl: resumable ? payment.checkoutUrl : null,
+  };
 }
 
 export async function getRawPaymentById(id) {
