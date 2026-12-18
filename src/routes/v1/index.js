@@ -13,6 +13,7 @@ import downloadsRouter from './downloads.js';
 import reviewsRouter from './reviews.js';
 import dashboardRouter from './dashboard.js';
 import recommendationsRouter from './recommendations.js';
+import creatorsRouter from './creators.js';
 
 /**
  * Versioned business API router (API_SPECIFICATION.md).
@@ -37,5 +38,6 @@ router.use('/downloads', downloadsRouter);
 router.use('/reviews', reviewsRouter);
 router.use('/dashboard', dashboardRouter);
 router.use('/recommendations', recommendationsRouter);
+router.use('/creators', creatorsRouter);
 
 export default router;
