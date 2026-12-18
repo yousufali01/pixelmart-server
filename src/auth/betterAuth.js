@@ -32,6 +32,51 @@ function resolveDbName(uri, explicit) {
   return 'pixelmart';
 }
 
+function normalizeOrigin(value) {
+  return String(value || '').trim().replace(/\/+$/, '');
+}
+
+/**
+ * Browser-facing origin for Better Auth (OAuth redirect_uri + state cookie host).
+ *
+ * Cookies are set on the host the browser visits (`/api/auth/*` is served by the
+ * Next.js frontend and proxied to this API). If BETTER_AUTH_URL accidentally
+ * points at the API deployment itself (e.g. Vercel production URL), Google's
+ * callback lands on the API host while the state cookie lives on the frontend
+ * host → state_mismatch. In that case fall back to the first non-API client
+ * origin from CLIENT_ORIGIN.
+ */
+function resolveAuthBaseURL() {
+  const configured = normalizeOrigin(env.BETTER_AUTH_URL);
+  try {
+    const configuredHost = new URL(configured).hostname;
+    const apiHosts = new Set(
+      [process.env.VERCEL_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]
+        .filter(Boolean)
+        .map((host) => String(host).replace(/^https?:\/\//i, '').replace(/\/+$/, '').split('/')[0]),
+    );
+    if (apiHosts.has(configuredHost)) {
+      const candidates = env.CORS_ORIGINS.filter((origin) => {
+        if (!origin || origin === '*') return false;
+        try {
+          return new URL(origin).hostname !== configuredHost;
+        } catch {
+          return false;
+        }
+      });
+      // Prefer a deployed frontend over localhost fallbacks.
+      const frontend =
+        candidates.find(
+          (origin) => !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(origin),
+        ) || candidates[0];
+      if (frontend) return normalizeOrigin(frontend);
+    }
+  } catch {
+    // Invalid URL — let Better Auth surface the configuration error.
+  }
+  return configured;
+}
+
 /**
  * Initialize the Better Auth instance against MongoDB. Idempotent.
  * @param {{ uri?: string, dbName?: string }} [options]
@@ -56,9 +101,10 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
 
   const googleConfigured = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
 
+  const authBaseURL = resolveAuthBaseURL();
   const trustedOrigins = [
     ...new Set([
-      ...env.CORS_ORIGINS.filter((origin) => origin !== '*'),
+      ...env.CORS_ORIGINS.filter((origin) => origin !== '*').map(normalizeOrigin),
       'https://pixelmartclient.vercel.app',
       'https://pixelmartserver-three.vercel.app',
       'http://localhost:3000',
@@ -71,7 +117,7 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
     // Must be the browser-facing origin (the frontend that proxies /api/auth/*).
     // Otherwise the OAuth state cookie is stored on one host while Google's
     // callback lands on another, causing state_mismatch.
-    baseURL: env.BETTER_AUTH_URL,
+    baseURL: authBaseURL,
     // Browser clients from these origins pass Better Auth's CSRF origin check.
     trustedOrigins,
     database: mongodbAdapter(mongoClient.db(resolvedDb), isReplicaSet ? { client: mongoClient } : {}),
@@ -116,7 +162,10 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
     verification: { modelName: 'verification' },
   });
 
-  logger.info({ db: resolvedDb, replicaSet: isReplicaSet }, 'Better Auth initialized');
+  logger.info(
+    { db: resolvedDb, replicaSet: isReplicaSet, authOrigin: new URL(authBaseURL).origin },
+    'Better Auth initialized',
+  );
   return authInstance;
 }
 
