@@ -25,10 +25,34 @@ const paymentSchema = new mongoose.Schema(
     currency: { type: String, default: 'USD', enum: ['USD'] },
     status: {
       type: String,
-      enum: ['requires_payment', 'succeeded', 'failed', 'refunded', 'partially_refunded'],
+      // expired = Checkout Session expired unpaid; the order stays pending and can be retried.
+      enum: ['requires_payment', 'succeeded', 'failed', 'expired', 'refunded', 'partially_refunded'],
       default: 'requires_payment',
     },
     commission: { type: Number, required: true, min: 0 },
+    // Hosted Checkout URL + expiry, so a repeated checkout call reuses the open session.
+    checkoutUrl: { type: String, default: null },
+    checkoutExpiresAt: { type: Date, default: null },
+    // Last decline message from Stripe (shown to the buyer; no card data is stored).
+    failureMessage: { type: String, default: '' },
+    // Set when money arrived that could not be applied normally (orphaned payment).
+    needsReview: { type: Boolean, default: false },
+    reviewReason: { type: String, default: '' },
+    // Lock held while a refund call to Stripe is in flight (prevents double refunds).
+    refundInProgress: { type: Boolean, default: false },
+    refunds: {
+      type: [
+        {
+          stripeRefundId: { type: String, default: null },
+          amount: { type: Number, min: 0, required: true },
+          reason: { type: String, default: '' },
+          source: { type: String, enum: ['admin', 'webhook', 'orphan'], default: 'admin' },
+          createdAt: { type: Date, default: () => new Date() },
+        },
+      ],
+      default: [],
+      _id: false,
+    },
     stripeEventIds: { type: [String], default: [] },
     refund: {
       type: {

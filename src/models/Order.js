@@ -66,6 +66,10 @@ const orderSchema = new mongoose.Schema(
       default: 'pending',
     },
     paymentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Payment', default: null },
+    // Total refunded so far (USD); earnings and commission are reported net of it.
+    refundedAmount: { type: Number, default: 0, min: 0 },
+    // Short lock while a Checkout Session is being created (prevents duplicate sessions).
+    checkoutLockUntil: { type: Date, default: null },
     downloads: { type: [downloadEntitlementSchema], default: [] },
     billingDetails: {
       name: { type: String, default: '' },

@@ -67,7 +67,19 @@ export const INDEX_SPECS = {
     { keys: { orderId: 1 }, options: { name: 'idx_payment_order' } },
     { keys: { status: 1 }, options: { name: 'idx_payment_status' } },
     { keys: { stripeEventIds: 1 }, options: { name: 'idx_payment_event_ids' } },
+    { keys: { stripePaymentIntentId: 1 }, options: { name: 'idx_payment_intent' } },
+    // At most one open Checkout Session per order.
+    {
+      keys: { orderId: 1 },
+      options: {
+        unique: true,
+        name: 'uniq_open_payment_per_order',
+        partialFilterExpression: { status: 'requires_payment' },
+      },
+    },
+    { keys: { needsReview: 1, createdAt: -1 }, options: { name: 'idx_payment_needs_review' } },
   ],
+  stripe_events: [{ keys: { createdAt: 1 }, options: { name: 'idx_stripe_event_created' } }],
   reviews: [
     // one review per purchased item (DATABASE_SCHEMA.md §6)
     { keys: { productId: 1, buyerId: 1, orderId: 1 }, options: { unique: true, name: 'uniq_review_per_purchase' } },

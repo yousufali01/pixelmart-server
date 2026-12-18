@@ -11,6 +11,23 @@ function roundMoney(value) {
   return Math.round((Number(value) || 0) * 100) / 100;
 }
 
+
+/**
+ * Orders that count as sales. Partially refunded orders count for the part
+ * that was kept; fully refunded orders count for nothing.
+ */
+const SOLD_STATUSES = ['paid', 'fulfilled', 'partially_refunded'];
+
+/** Share of an order's money that was kept after refunds (1 = no refund). */
+const KEPT_SHARE = {
+  $cond: [
+    { $gt: ['$total', 0] },
+    { $max: [0, { $subtract: [1, { $divide: [{ $ifNull: ['$refundedAmount', 0] }, '$total'] }] }] },
+    1,
+  ],
+};
+const kept = (field) => ({ $multiply: [field, KEPT_SHARE] });
+
 /**
  * Buyer Dashboard — live MongoDB aggregation over orders, download entitlements,
  * and reviews for `buyerId`.
@@ -33,7 +50,7 @@ export async function getBuyerDashboard(buyerId) {
             },
           ],
           activeDownloads: [
-            { $match: { status: { $in: ['paid', 'fulfilled'] } } },
+            { $match: { status: { $in: SOLD_STATUSES } } },
             { $unwind: '$downloads' },
             { $match: { 'downloads.revoked': false } },
             { $count: 'count' },
@@ -75,9 +92,17 @@ export async function getSellerDashboard(sellerId, { days = 30 } = {}) {
 
   const [orderAgg, productAgg, sellerUser] = await Promise.all([
     Order.aggregate([
-      { $match: { 'items.sellerId': sellerObjId, status: { $in: ['paid', 'fulfilled'] } } },
+      { $match: { 'items.sellerId': sellerObjId, status: { $in: SOLD_STATUSES } } },
       { $unwind: '$items' },
       { $match: { 'items.sellerId': sellerObjId } },
+      // Net of refunds: gross, 10% platform fee and 90% seller share shrink together.
+      {
+        $set: {
+          'items.lineTotal': kept('$items.lineTotal'),
+          'items.platformFee': kept('$items.platformFee'),
+          'items.sellerShare': kept('$items.sellerShare'),
+        },
+      },
       {
         $facet: {
           totals: [
@@ -217,7 +242,7 @@ export async function getSellerDashboard(sellerId, { days = 30 } = {}) {
  * payments, seller applications, and reviews.
  */
 export async function getAdminDashboard() {
-  const [userAgg, productAgg, orderAgg, paymentAgg, pendingApps, hiddenReviews] = await Promise.all([
+  const [userAgg, productAgg, orderAgg, paymentAgg, pendingApps, hiddenReviews, paymentsNeedingReview] = await Promise.all([
     User.aggregate([
       {
         $facet: {
@@ -243,19 +268,21 @@ export async function getAdminDashboard() {
                 _id: '$status',
                 count: { $sum: 1 },
                 total: { $sum: '$total' },
-                platformFee: { $sum: '$platformFee' },
-                sellerNet: { $sum: '$sellerNet' },
+                refunded: { $sum: { $ifNull: ['$refundedAmount', 0] } },
+                netTotal: { $sum: kept('$total') },
+                platformFee: { $sum: kept('$platformFee') },
+                sellerNet: { $sum: kept('$sellerNet') },
               },
             },
           ],
           topSellers: [
-            { $match: { status: { $in: ['paid', 'fulfilled'] } } },
+            { $match: { status: { $in: SOLD_STATUSES } } },
             { $unwind: '$items' },
             {
               $group: {
                 _id: '$items.sellerId',
-                gross: { $sum: '$items.lineTotal' },
-                netEarnings: { $sum: '$items.sellerShare' },
+                gross: { $sum: kept('$items.lineTotal') },
+                netEarnings: { $sum: kept('$items.sellerShare') },
                 unitsSold: { $sum: '$items.quantity' },
               },
             },
@@ -278,6 +305,7 @@ export async function getAdminDashboard() {
     ]),
     SellerApplication.countDocuments({ status: 'pending' }),
     Review.countDocuments({ status: 'hidden' }),
+    Payment.countDocuments({ needsReview: true }),
   ]);
 
   const usersFacet = userAgg[0] || { byRole: [], byStatus: [] };
@@ -304,11 +332,18 @@ export async function getAdminDashboard() {
   let gmv = 0;
   let platformCommission = 0;
   let sellerNet = 0;
+  let grossSales = 0;
+  let refundedSales = 0;
   for (const o of ordersFacet.byStatus) {
     ordersByStatus[o._id] = o.count;
     totalOrders += o.count;
-    if (o._id === 'paid' || o._id === 'fulfilled') {
-      gmv += o.total;
+    if ([...SOLD_STATUSES, 'refunded'].includes(o._id)) {
+      // Gross = everything ever paid; net (gmv) = gross minus refunds.
+      grossSales += o.total;
+      refundedSales += o.refunded;
+    }
+    if (SOLD_STATUSES.includes(o._id)) {
+      gmv += o.netTotal;
       platformCommission += o.platformFee;
       sellerNet += o.sellerNet;
     }
@@ -363,12 +398,16 @@ export async function getAdminDashboard() {
     orders: {
       total: totalOrders,
       byStatus: ordersByStatus,
+      // gmv = net sales (gross minus refunds); commission is 10% and sellerNet 90% of it.
       gmv: roundMoney(gmv),
+      grossSales: roundMoney(grossSales),
+      refundedSales: roundMoney(refundedSales),
       platformCommission: roundMoney(platformCommission),
       sellerNet: roundMoney(sellerNet),
     },
     payments: {
       total: totalPayments,
+      needsReview: paymentsNeedingReview,
       byStatus: paymentsByStatus,
       succeededVolume: roundMoney(succeededVolume),
       refundedVolume: roundMoney(refundedVolume),
@@ -398,8 +437,8 @@ export async function getAdminStats({ days = 30, from, to } = {}) {
         $group: {
           _id: '$status',
           count: { $sum: 1 },
-          total: { $sum: '$total' },
-          platformFee: { $sum: '$platformFee' },
+          total: { $sum: kept('$total') },
+          platformFee: { $sum: kept('$platformFee') },
         },
       },
     ]),
@@ -422,7 +461,7 @@ export async function getAdminStats({ days = 30, from, to } = {}) {
   let commission = 0;
   for (const row of orderAgg) {
     totalOrders += row.count;
-    if (row._id === 'paid' || row._id === 'fulfilled') {
+    if (SOLD_STATUSES.includes(row._id)) {
       paidOrders += row.count;
       gmv += row.total;
       commission += row.platformFee;

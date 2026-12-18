@@ -24,7 +24,7 @@ export async function webhook(req, res) {
 
 /** GET /v1/payments/:id — payment record (owner or admin). */
 export async function getById(req, res) {
-  const payment = await paymentService.getPaymentById(req.params.id);
+  const payment = await paymentService.getPaymentById(req.params.id, { asAdmin: req.auth.role === 'admin' });
   return ok(res, payment);
 }
 

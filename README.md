@@ -66,6 +66,16 @@ stripe listen --forward-to http://localhost:4000/api/v1/payments/webhook
 ```
 Copy the printed `whsec_...` signing secret into `STRIPE_WEBHOOK_SECRET` in `.env`.
 
+Use **test-mode** keys (`sk_test_...`) locally. In the Stripe Dashboard, the webhook endpoint must send these events:
+`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`,
+`checkout.session.expired`, `payment_intent.payment_failed`, `charge.refunded`.
+
+- Each event id is processed once (`stripe_events` collection); an order is paid only by a verified event whose amount and currency match it.
+- One open Checkout Session per order: repeating checkout returns the open session; expired sessions are replaced.
+- Money that cannot be applied (order already paid by another session, cancelled/refunded, or missing) is flagged `needsReview`; duplicates for an already-paid order are refunded automatically.
+- Refunds (full or partial) are locked per payment and use Stripe idempotency keys. Dashboards report gross sales, refunds, and the 10% commission / 90% seller earnings net of refunds.
+- After pulling this change run `npm run db:indexes` (new unique index: one open payment per order).
+
 ### 6. Run tests
 ```bash
 npm test
