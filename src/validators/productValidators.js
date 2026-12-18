@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isSafeStorageKey } from '../services/storageService.js';
+import { PRODUCT_SORT_KEYS } from '../services/productService.js';
 
 const urlOrEmpty = z
   .union([z.url('Must be a valid URL'), z.literal('')])
@@ -83,24 +84,66 @@ const paginationFields = {
   offset: z.coerce.number().int().min(0).optional(),
 };
 
+const priceParam = z.coerce.number().finite().min(0).optional();
+const ratingParam = z.coerce.number().finite().min(0).max(5).optional();
+
+/** `fileType=zip,fig` (or repeated `fileType=zip&fileType=fig`) → ['zip', 'fig']. */
+const fileTypeParam = z
+  .union([z.string(), z.array(z.string())])
+  .transform((value) =>
+    [
+      ...new Set(
+        (Array.isArray(value) ? value : [value])
+          .flatMap((v) => v.split(','))
+          .map((v) => v.trim().toLowerCase().replace(/^\./, ''))
+          .filter(Boolean),
+      ),
+    ],
+  )
+  .pipe(
+    z
+      .array(z.string().max(40).regex(/^[a-z0-9][a-z0-9+.-]*$/, 'fileType may only contain letters, numbers, "+", "." and "-"'))
+      .max(10),
+  )
+  .optional();
+
+/**
+ * Public catalog query. Canonical names: q, category, minPrice, maxPrice,
+ * minRating, fileType, sort. Legacy aliases stay accepted: min/max (price),
+ * rating (minRating), and sort keys price-asc/price-desc/popular.
+ */
 export const listProductsQuerySchema = z
   .object({
     q: z.string().trim().max(120).optional(),
+    keyword: z.string().trim().max(120).optional(),
     category: z.string().trim().toLowerCase().max(80).optional(),
     tag: z.string().trim().toLowerCase().max(40).optional(),
-    min: z.coerce.number().finite().min(0).optional(),
-    max: z.coerce.number().finite().min(0).optional(),
-    minRating: z.coerce.number().finite().min(0).max(5).optional(),
+    minPrice: priceParam,
+    maxPrice: priceParam,
+    min: priceParam,
+    max: priceParam,
+    minRating: ratingParam,
+    rating: ratingParam,
+    fileType: fileTypeParam,
     featured: z
       .enum(['true', 'false'])
       .transform((v) => v === 'true')
       .optional(),
-    sort: z.enum(['newest', 'price-asc', 'price-desc', 'popular', 'rating']).optional(),
+    sort: z.enum(PRODUCT_SORT_KEYS).optional(),
     ...paginationFields,
   })
+  .transform(({ keyword, minPrice, maxPrice, rating, ...rest }) => ({
+    ...rest,
+    q: rest.q || keyword || undefined,
+    min: minPrice ?? rest.min,
+    max: maxPrice ?? rest.max,
+    minRating: rest.minRating ?? rating,
+    // "all" is the client's no-filter sentinel, not a category slug.
+    category: rest.category === 'all' || rest.category === '' ? undefined : rest.category,
+  }))
   .refine((v) => v.min === undefined || v.max === undefined || v.min <= v.max, {
-    message: 'min price cannot exceed max price',
-    path: ['min'],
+    message: 'minPrice cannot exceed maxPrice',
+    path: ['minPrice'],
   });
 
 export const featuredOrTrendingQuerySchema = z.object({
@@ -125,7 +168,7 @@ export const adminProductsQuerySchema = z.object({
     .enum(['true', 'false'])
     .transform((v) => v === 'true')
     .optional(),
-  sort: z.enum(['newest', 'price-asc', 'price-desc', 'popular', 'rating']).optional(),
+  sort: z.enum(PRODUCT_SORT_KEYS).optional(),
   ...paginationFields,
 });
 

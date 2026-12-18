@@ -504,4 +504,111 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
     expect(page1.body.meta.total).toBeGreaterThanOrEqual(4);
     expect(page2.body.data.map((p) => p.id)).toEqual(offset2.body.data.map((p) => p.id));
   });
+
+  it('accepts client sort keys: price-low, price-high, best-selling, featured', async () => {
+    const low = await request(app).get('/api/v1/products?sort=price-low&limit=50');
+    expect(low.status).toBe(200);
+    const lowPrices = low.body.data.map((p) => p.price);
+    expect(lowPrices).toEqual([...lowPrices].sort((a, b) => a - b));
+
+    const high = await request(app).get('/api/v1/products?sort=price-high&limit=50');
+    expect(high.status).toBe(200);
+    const highPrices = high.body.data.map((p) => p.price);
+    expect(highPrices).toEqual([...highPrices].sort((a, b) => b - a));
+
+    const best = await request(app).get('/api/v1/products?sort=best-selling&limit=50');
+    expect(best.status).toBe(200);
+    const sales = best.body.data.map((p) => p.stats.salesCount);
+    expect(sales).toEqual([...sales].sort((a, b) => b - a));
+
+    const featured = await request(app).get('/api/v1/products?sort=featured&limit=50');
+    expect(featured.status).toBe(200);
+    const flags = featured.body.data.map((p) => p.isFeatured);
+    expect(flags).toEqual([...flags].sort((a, b) => Number(b) - Number(a)));
+    expect(flags[0]).toBe(true);
+
+    expect((await request(app).get('/api/v1/products?sort=bogus')).status).toBe(400);
+  });
+
+  it('supports minPrice/maxPrice, rating alias, keyword and fileType filters', async () => {
+    const price = await request(app).get('/api/v1/products?minPrice=40&maxPrice=80&limit=50');
+    expect(price.status).toBe(200);
+    expect(price.body.data.length).toBeGreaterThan(0);
+    expect(price.body.data.every((p) => p.price >= 40 && p.price <= 80)).toBe(true);
+    expect((await request(app).get('/api/v1/products?minPrice=90&maxPrice=10')).status).toBe(400);
+
+    const rating = await request(app).get('/api/v1/products?rating=4.5&limit=50');
+    expect(rating.status).toBe(200);
+    expect(rating.body.data.every((p) => p.rating.avg >= 4.5)).toBe(true);
+
+    const keyword = await request(app).get('/api/v1/products?keyword=Stripe');
+    expect(keyword.status).toBe(200);
+    expect(keyword.body.data.some((p) => p.title === 'SaaS Billing Starter')).toBe(true);
+
+    const fig = await request(app).get('/api/v1/products?fileType=fig&limit=50');
+    expect(fig.status).toBe(200);
+    expect(fig.body.data.length).toBeGreaterThan(0);
+    expect(fig.body.data.every((p) => p.files.some((f) => /\.fig$/i.test(f.fileName)))).toBe(true);
+
+    const none = await request(app).get('/api/v1/products?fileType=.nonexistentext');
+    expect(none.status).toBe(200);
+    expect(none.body.data).toHaveLength(0);
+    expect(none.body.meta).toEqual({ page: 1, limit: 20, total: 0, totalPages: 1 });
+
+    const all = await request(app).get('/api/v1/products?category=all&limit=1');
+    expect(all.status).toBe(200);
+    expect(all.body.meta.total).toBeGreaterThan(1);
+
+    expect((await request(app).get('/api/v1/products?fileType=$where')).status).toBe(400);
+  });
+
+  it('returns only approved products with id, seller, thumbnail and rating on every list', async () => {
+    const draft = await request(app)
+      .post('/api/v1/seller/products')
+      .set(bearer(seller1.token))
+      .send(sampleProductPayload({ title: 'Hidden Draft Zeta Kit', category: '3d-icons', status: 'draft', salePrice: null }));
+    expect(draft.status).toBe(201);
+
+    for (const path of ['/api/v1/products?limit=50', '/api/v1/products?q=Zeta', '/api/v1/products/featured', '/api/v1/products/trending?limit=50']) {
+      const res = await request(app).get(path);
+      expect(res.status).toBe(200);
+      expect(res.body.meta).toEqual(
+        expect.objectContaining({ page: expect.any(Number), limit: expect.any(Number), total: expect.any(Number), totalPages: expect.any(Number) }),
+      );
+      expect(res.body.data.some((p) => p.id === draft.body.data.id)).toBe(false);
+      for (const p of res.body.data) {
+        expect(p.status).toBe('approved');
+        expect(p.id).toMatch(/^[a-f\d]{24}$/);
+        expect(typeof p.thumbnailUrl).toBe('string');
+        expect(p.rating).toEqual({ avg: expect.any(Number), count: expect.any(Number) });
+        expect(p.seller).toEqual(expect.objectContaining({ id: p.sellerId, shopName: expect.any(String) }));
+        expect(p.seller).not.toHaveProperty('email');
+        expect(p.seller).not.toHaveProperty('payoutEmail');
+      }
+    }
+  });
+
+  it('addresses product reviews by MongoDB ObjectId only', async () => {
+    const list = await request(app).get('/api/v1/products?limit=1');
+    const product = list.body.data[0];
+
+    const byId = await request(app).get(`/api/v1/products/${product.id}/reviews`);
+    expect(byId.status).toBe(200);
+    expect(byId.body.meta).toEqual(expect.objectContaining({ page: 1, total: expect.any(Number) }));
+
+    const bySlug = await request(app).get(`/api/v1/products/${product.slug}/reviews`);
+    expect(bySlug.status).toBe(400);
+
+    const twelveChars = await request(app).get('/api/v1/products/abcdefghijkl/reviews');
+    expect(twelveChars.status).toBe(400);
+
+    const postBySlug = await request(app)
+      .post(`/api/v1/products/${product.slug}/reviews`)
+      .set(bearer(buyer.token))
+      .send({ rating: 5, comment: 'Great product, would buy again.' });
+    expect(postBySlug.status).toBe(400);
+
+    const missing = await request(app).get(`/api/v1/products/${new mongoose.Types.ObjectId()}/reviews`);
+    expect(missing.status).toBe(404);
+  });
 });

@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { Order } from '../models/Order.js';
 import { Product } from '../models/Product.js';
-import { publicProduct } from './productService.js';
+import { toPublicProductsWithSellers } from './productService.js';
 import { ApiError } from '../utils/ApiError.js';
 import { logger } from '../utils/logger.js';
 
@@ -282,7 +282,7 @@ export async function findAiRecommendations({ query, limit = 8 }) {
       strategy: 'keyword',
       query,
       fallbackUsed: false,
-      items: docs.map((d) => publicProduct(d)),
+      items: await toPublicProductsWithSellers(docs),
     };
   }
 
@@ -313,7 +313,7 @@ export async function findAiRecommendations({ query, limit = 8 }) {
       strategy: provider,
       query,
       fallbackUsed: false,
-      items: validatedDocs.map((d) => publicProduct(d)),
+      items: await toPublicProductsWithSellers(validatedDocs),
     };
   } catch (err) {
     logger.warn(
@@ -325,7 +325,7 @@ export async function findAiRecommendations({ query, limit = 8 }) {
       strategy: 'keyword',
       query,
       fallbackUsed: true,
-      items: docs.map((d) => publicProduct(d)),
+      items: await toPublicProductsWithSellers(docs),
     };
   }
 }
@@ -377,7 +377,7 @@ export async function findRelatedProducts({ productId, limit = 8 }) {
 
   return {
     strategy: 'keyword',
-    items: ranked.map((d) => publicProduct(d)),
+    items: await toPublicProductsWithSellers(ranked),
   };
 }
 
@@ -400,7 +400,7 @@ export async function findForYouProducts({ buyerId, limit = 8 }) {
       .sort({ isFeatured: -1, 'stats.salesCount': -1, 'rating.avg': -1 })
       .limit(limit)
       .lean();
-    return { strategy: 'keyword', items: popular.map((d) => publicProduct(d)) };
+    return { strategy: 'keyword', items: await toPublicProductsWithSellers(popular) };
   }
 
   const purchasedDocs = await Product.find({ _id: { $in: purchasedIds } }, 'category tags').lean();
@@ -437,6 +437,6 @@ export async function findForYouProducts({ buyerId, limit = 8 }) {
 
   return {
     strategy: 'keyword',
-    items: matched.map((d) => publicProduct(d)),
+    items: await toPublicProductsWithSellers(matched),
   };
 }

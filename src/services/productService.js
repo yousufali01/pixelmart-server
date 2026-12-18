@@ -11,11 +11,39 @@ import { slugify } from '../utils/slug.js';
 
 const SORT_MAP = {
   newest: { createdAt: -1, _id: -1 },
-  'price-asc': { price: 1, createdAt: -1 },
-  'price-desc': { price: -1, createdAt: -1 },
-  popular: { 'stats.salesCount': -1, createdAt: -1 },
-  rating: { 'rating.avg': -1, 'rating.count': -1, createdAt: -1 },
+  'price-asc': { price: 1, createdAt: -1, _id: -1 },
+  'price-desc': { price: -1, createdAt: -1, _id: -1 },
+  popular: { 'stats.salesCount': -1, createdAt: -1, _id: -1 },
+  rating: { 'rating.avg': -1, 'rating.count': -1, createdAt: -1, _id: -1 },
+  featured: { isFeatured: -1, 'stats.salesCount': -1, createdAt: -1, _id: -1 },
 };
+// Aliases accepted by the public catalog (client wording) → canonical keys above.
+SORT_MAP['price-low'] = SORT_MAP['price-asc'];
+SORT_MAP['price-high'] = SORT_MAP['price-desc'];
+SORT_MAP['best-selling'] = SORT_MAP.popular;
+
+/** Every sort key the catalog accepts (canonical + aliases) — shared with validators. */
+export const PRODUCT_SORT_KEYS = Object.freeze(Object.keys(SORT_MAP));
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Match products that contain at least one file of the requested type(s).
+ * A type matches a file extension (`fig` → `*.fig`) or a MIME type fragment
+ * (`zip` → `application/zip`).
+ */
+function buildFileTypeClause(fileTypes = []) {
+  const clauses = fileTypes.flatMap((type) => {
+    const safe = escapeRegex(type.replace(/^\./, ''));
+    return [
+      { 'files.fileName': { $regex: `\\.${safe}$`, $options: 'i' } },
+      { 'files.mimeType': { $regex: safe, $options: 'i' } },
+    ];
+  });
+  return clauses.length > 0 ? { $or: clauses } : null;
+}
 
 function summarizeFiles(files = []) {
   return {
@@ -26,10 +54,15 @@ function summarizeFiles(files = []) {
 
 function publicSellerInfo(sellerDoc) {
   if (!sellerDoc) return null;
-  const profile =
-    typeof sellerDoc.sellerProfile === 'string'
-      ? JSON.parse(sellerDoc.sellerProfile)
-      : sellerDoc.sellerProfile ?? null;
+  let profile = sellerDoc.sellerProfile ?? null;
+  if (typeof profile === 'string') {
+    // Better Auth may store json fields as strings; a malformed value must not 500 the catalog.
+    try {
+      profile = JSON.parse(profile);
+    } catch {
+      profile = null;
+    }
+  }
   return {
     id: String(sellerDoc._id),
     name: sellerDoc.name,
@@ -153,8 +186,29 @@ function buildPublicFilter(query) {
     if (query.max !== undefined) filter.price.$lte = query.max;
   }
   if (query.minRating !== undefined) filter['rating.avg'] = { $gte: query.minRating };
+  const fileTypeClause = buildFileTypeClause(query.fileType);
+  if (fileTypeClause) Object.assign(filter, fileTypeClause);
   if (query.q) filter.$text = { $search: query.q };
+  // Applied last so no query parameter can widen the public catalog beyond approved products.
+  filter.status = 'approved';
   return filter;
+}
+
+/**
+ * Public list representation with the same safe seller summary that the
+ * detail endpoint returns — one batched User lookup per page (no N+1).
+ */
+export async function toPublicProductsWithSellers(docs = []) {
+  if (docs.length === 0) return [];
+  const sellerIds = [...new Set(docs.map((d) => String(d.sellerId)).filter(mongoose.isValidObjectId))];
+  const sellers = sellerIds.length
+    ? await User.find(
+        { _id: { $in: sellerIds.map((id) => new mongoose.Types.ObjectId(id)) } },
+        'name image sellerProfile',
+      ).lean()
+    : [];
+  const sellerById = new Map(sellers.map((s) => [String(s._id), s]));
+  return docs.map((doc) => publicProduct(doc, sellerById.get(String(doc.sellerId)) ?? null));
 }
 
 /** Public catalog list: approved products with search, filters, sorting, pagination. */
@@ -163,9 +217,9 @@ export async function listPublicProducts(query = {}) {
   const pagination = getPagination(query);
 
   const sort = query.sort
-    ? SORT_MAP[query.sort]
+    ? SORT_MAP[query.sort] ?? SORT_MAP.newest
     : query.q
-      ? { score: { $meta: 'textScore' }, createdAt: -1 }
+      ? { score: { $meta: 'textScore' }, createdAt: -1, _id: -1 }
       : SORT_MAP.newest;
 
   const findQuery = Product.find(filter, query.q && !query.sort ? { score: { $meta: 'textScore' } } : undefined)
@@ -174,34 +228,34 @@ export async function listPublicProducts(query = {}) {
     .limit(pagination.limit)
     .lean();
 
-  const [items, total] = await Promise.all([findQuery, Product.countDocuments(filter)]);
-  return { items: items.map((doc) => publicProduct(doc)), meta: buildMeta(total, pagination) };
+  const [docs, total] = await Promise.all([findQuery, Product.countDocuments(filter)]);
+  return { items: await toPublicProductsWithSellers(docs), meta: buildMeta(total, pagination) };
 }
 
 /** Public featured approved products. */
 export async function listFeaturedProducts(query = {}) {
   const filter = { status: 'approved', isFeatured: true };
   const pagination = getPagination(query, { defaultLimit: 8 });
-  const [items, total] = await Promise.all([
+  const [docs, total] = await Promise.all([
     Product.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
     Product.countDocuments(filter),
   ]);
-  return { items: items.map((doc) => publicProduct(doc)), meta: buildMeta(total, pagination) };
+  return { items: await toPublicProductsWithSellers(docs), meta: buildMeta(total, pagination) };
 }
 
 /** Public trending approved products ranked by salesCount then rating. */
 export async function listTrendingProducts(query = {}) {
   const filter = { status: 'approved' };
   const pagination = getPagination(query, { defaultLimit: 8 });
-  const [items, total] = await Promise.all([
+  const [docs, total] = await Promise.all([
     Product.find(filter)
-      .sort({ 'stats.salesCount': -1, 'rating.avg': -1, createdAt: -1 })
+      .sort({ 'stats.salesCount': -1, 'rating.avg': -1, createdAt: -1, _id: -1 })
       .skip(pagination.skip)
       .limit(pagination.limit)
       .lean(),
     Product.countDocuments(filter),
   ]);
-  return { items: items.map((doc) => publicProduct(doc)), meta: buildMeta(total, pagination) };
+  return { items: await toPublicProductsWithSellers(docs), meta: buildMeta(total, pagination) };
 }
 
 /** Public product detail by slug (approved only), including safe seller info. */

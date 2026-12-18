@@ -85,6 +85,16 @@ export async function syncProductRating(productId) {
   return { avg, count };
 }
 
+/**
+ * Product review endpoints address products by MongoDB ObjectId only (never
+ * by slug) — a malformed id is a client error, distinct from "not found".
+ */
+function assertProductObjectId(productId) {
+  if (typeof productId !== 'string' || !/^[a-f\d]{24}$/i.test(productId)) {
+    throw ApiError.badRequest('Invalid product id: expected a 24-character MongoDB ObjectId');
+  }
+}
+
 export async function getRawReviewById(id) {
   if (!mongoose.isValidObjectId(id)) return null;
   return Review.findById(id).lean();
@@ -120,7 +130,7 @@ export async function listRecentReviews(query = {}) {
 
 /** Public published reviews for an approved product, paginated + rating summary. */
 export async function listProductReviews(productId, query = {}) {
-  if (!mongoose.isValidObjectId(productId)) throw ApiError.notFound('Product not found');
+  assertProductObjectId(productId);
   const product = await Product.findOne({ _id: productId, status: 'approved' }).lean();
   if (!product) throw ApiError.notFound('Product not found');
 
@@ -145,7 +155,7 @@ export async function listProductReviews(productId, query = {}) {
  * - Prevents duplicate reviews per purchase (`409 Conflict`).
  */
 export async function createReview({ productId, buyerId, data }) {
-  if (!mongoose.isValidObjectId(productId)) throw ApiError.notFound('Product not found');
+  assertProductObjectId(productId);
   const product = await Product.findOne({ _id: productId, status: 'approved' }).lean();
   if (!product) throw ApiError.notFound('Product not found');
 
