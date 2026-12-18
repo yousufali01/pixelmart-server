@@ -187,8 +187,20 @@ export const approveProductSchema = z.object({
   note: z.string().trim().max(1000).default(''),
 });
 
+// A reason the seller can act on: a real sentence, not "no", "bad" or "xxxxxxxxxx".
+export const MIN_REJECTION_REASON_LENGTH = 15;
 export const rejectProductSchema = z.object({
-  reason: z.string().trim().min(3, 'Rejection reason must be at least 3 characters').max(1000),
+  reason: z
+    .string()
+    .trim()
+    .min(MIN_REJECTION_REASON_LENGTH, `Rejection reason must be at least ${MIN_REJECTION_REASON_LENGTH} characters`)
+    .max(1000)
+    .refine((v) => (v.match(/[\p{L}]{2,}/gu) ?? []).length >= 3, {
+      message: 'Rejection reason must explain what the seller needs to fix (at least three words)',
+    })
+    .refine((v) => new Set(v.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')).size >= 5, {
+      message: 'Rejection reason must explain what the seller needs to fix',
+    }),
 });
 
 export const archiveProductSchema = z.object({

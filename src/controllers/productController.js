@@ -135,6 +135,12 @@ export async function archiveAdmin(req, res) {
   return ok(res, product);
 }
 
+/** DELETE /v1/admin/products/:id — admin permanently deletes a never-ordered product. */
+export async function deleteAdmin(req, res) {
+  const result = await productService.deleteProductByAdmin({ id: req.params.id });
+  return ok(res, result);
+}
+
 /** PATCH /v1/admin/products/:id/feature — admin toggles/sets featured flag. */
 export async function featureAdmin(req, res) {
   const body = featureProductSchema.parse(req.body ?? {});

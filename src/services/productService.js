@@ -3,9 +3,19 @@ import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { Category } from '../models/Category.js';
 import { Product } from '../models/Product.js';
+import { Order } from '../models/Order.js';
+import { Review } from '../models/Review.js';
 import { User } from '../models/User.js';
 import { syncCategoryProductCount } from './categoryService.js';
-import { verifyProductFiles, verifyProductImageUrls } from './storageService.js';
+import {
+  deletePrivateFile,
+  headPrivateObject,
+  isS3Configured,
+  verifyProductFiles,
+  verifyProductImageUrls,
+} from './storageService.js';
+import { validateAssetFile } from './filePolicy.js';
+import { logger } from '../utils/logger.js';
 import { ApiError } from '../utils/ApiError.js';
 import { getPagination, buildMeta } from '../utils/pagination.js';
 import { slugify } from '../utils/slug.js';
@@ -324,6 +334,63 @@ export async function getSellerProductById(id) {
   return privateProduct(doc);
 }
 
+/**
+ * Fields buyers rely on: changing any of them on an approved product needs
+ * re-approval. Tags, version and changelog are housekeeping and stay live.
+ */
+export const REVIEWED_PRODUCT_FIELDS = Object.freeze([
+  'title',
+  'slug',
+  'description',
+  'category',
+  'price',
+  'salePrice',
+  'thumbnailUrl',
+  'galleryUrls',
+  'previewUrl',
+  'files',
+]);
+
+function comparable(field, value) {
+  if (field === 'files') {
+    return JSON.stringify((value ?? []).map((f) => [f.storageKey, f.fileName]));
+  }
+  if (value === undefined || value === '') return JSON.stringify(null);
+  return JSON.stringify(value);
+}
+
+/** True when `update` actually changes a reviewed field compared to `existing`. */
+function changesReviewedFields(existing, update) {
+  return REVIEWED_PRODUCT_FIELDS.some(
+    (field) => update[field] !== undefined && comparable(field, update[field]) !== comparable(field, existing[field]),
+  );
+}
+
+/**
+ * Approval needs at least one deliverable file: each must pass the file policy
+ * and, with R2/S3 configured, exist in private storage.
+ */
+async function assertApprovableFiles(files) {
+  if (!Array.isArray(files) || files.length === 0) {
+    throw ApiError.conflict('Products without digital files cannot be approved');
+  }
+  const checkStorage = isS3Configured();
+  for (const file of files) {
+    if (!file?.storageKey) throw ApiError.conflict('Product has a digital file without a storage location');
+    try {
+      validateAssetFile({ fileName: file.fileName, mimeType: file.mimeType });
+    } catch (err) {
+      throw ApiError.conflict(`Digital file "${file.fileName}" is not a valid product file: ${err.message}`);
+    }
+    if (checkStorage) {
+      const object = await headPrivateObject(file.storageKey);
+      if (!object || object.sizeBytes <= 0) {
+        throw ApiError.conflict(`Digital file "${file.fileName}" is missing from storage; ask the seller to re-upload it`);
+      }
+    }
+  }
+}
+
 function imageUrlsOf(doc) {
   return [doc.thumbnailUrl, ...(doc.galleryUrls ?? []), doc.previewUrl].filter(Boolean);
 }
@@ -441,7 +508,7 @@ export async function updateProduct({ id, data, actor = {} }) {
   }
 
   const actingForOtherSeller = actor.isAdmin && String(actor.userId) !== String(existing.sellerId);
-  const requeue = existing.status === 'approved' && !actingForOtherSeller;
+  const requeue = existing.status === 'approved' && !actingForOtherSeller && changesReviewedFields(existing, update);
   if (requeue) update.status = 'pending_review';
 
   const updated = await Product.findByIdAndUpdate(
@@ -513,11 +580,27 @@ export async function listAdminProducts(query = {}) {
   const pagination = getPagination(query);
   const sort = query.sort ? SORT_MAP[query.sort] : SORT_MAP.newest;
 
-  const [items, total] = await Promise.all([
+  const countFilter = { ...filter };
+  delete countFilter.status;
+  const [items, total, counts] = await Promise.all([
     Product.find(filter).sort(sort).skip(pagination.skip).limit(pagination.limit).lean(),
     Product.countDocuments(filter),
+    Product.aggregate([{ $match: countFilter }, { $group: { _id: '$status', count: { $sum: 1 } } }]),
   ]);
-  return { items: items.map(privateProduct), meta: buildMeta(total, pagination) };
+
+  const sellerIds = [...new Set(items.map((p) => String(p.sellerId)))];
+  const sellers = sellerIds.length
+    ? await User.find({ _id: { $in: sellerIds.map((id) => new mongoose.Types.ObjectId(id)) } }, { name: 1, email: 1 }).lean()
+    : [];
+  const sellerById = new Map(sellers.map((u) => [String(u._id), { id: String(u._id), name: u.name ?? '', email: u.email ?? '' }]));
+
+  const statusCounts = { draft: 0, pending_review: 0, approved: 0, rejected: 0, archived: 0 };
+  for (const row of counts) if (row._id in statusCounts) statusCounts[row._id] = row.count;
+
+  return {
+    items: items.map((p) => ({ ...privateProduct(p), seller: sellerById.get(String(p.sellerId)) ?? null })),
+    meta: { ...buildMeta(total, pagination), statusCounts },
+  };
 }
 
 export async function getAdminProductById(id) {
@@ -535,9 +618,7 @@ export async function approveProduct({ id, adminId, note = '' }) {
   if (String(existing.sellerId) === String(adminId)) {
     throw ApiError.forbidden('You cannot approve your own product; another admin must review it');
   }
-  if (!Array.isArray(existing.files) || existing.files.length === 0) {
-    throw ApiError.conflict('Products without digital files cannot be approved');
-  }
+  await assertApprovableFiles(existing.files);
 
   const updated = await Product.findByIdAndUpdate(
     existing._id,
@@ -612,6 +693,37 @@ export async function archiveProductByAdmin({ id, adminId, reason = '' }) {
     await syncCategoryProductCount(existing.category);
   }
   return privateProduct(updated);
+}
+
+/**
+ * Admin permanently deletes a product. Products that were ever ordered are
+ * refused (409): buyers keep access to what they paid for, so those must be
+ * archived instead. Stored files are removed best-effort.
+ */
+export async function deleteProductByAdmin({ id }) {
+  const existing = await getRawProductById(id);
+  if (!existing) throw ApiError.notFound('Product not found');
+
+  const ordered = await Order.exists({ 'items.productId': existing._id });
+  if (ordered) {
+    throw ApiError.conflict('This product has orders, so buyers still need it. Archive it instead of deleting it.');
+  }
+
+  await Product.deleteOne({ _id: existing._id });
+  await Review.deleteMany({ productId: existing._id });
+  if (existing.status === 'approved') await syncCategoryProductCount(existing.category);
+
+  // Only keys not used by any other product (seeded data may share keys).
+  for (const file of existing.files ?? []) {
+    if (!file?.storageKey) continue;
+    const shared = await Product.exists({ 'files.storageKey': file.storageKey });
+    if (!shared) {
+      await deletePrivateFile(file.storageKey).catch((err) =>
+        logger.warn({ err: err?.message }, 'Failed to delete stored file of deleted product'),
+      );
+    }
+  }
+  return { id: String(existing._id), deleted: true };
 }
 
 /** Admin toggles or sets `isFeatured` on an approved product. */

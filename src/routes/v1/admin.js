@@ -29,6 +29,7 @@ router.get('/products/:id', asyncHandler(productController.getAdminById));
 router.post('/products/:id/approve', asyncHandler(productController.approveAdmin));
 router.post('/products/:id/reject', asyncHandler(productController.rejectAdmin));
 router.post('/products/:id/archive', asyncHandler(productController.archiveAdmin));
+router.delete('/products/:id', asyncHandler(productController.deleteAdmin));
 router.patch('/products/:id/feature', asyncHandler(productController.featureAdmin));
 
 // Payments & refunds
