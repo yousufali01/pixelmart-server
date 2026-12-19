@@ -154,6 +154,21 @@ export async function listProductReviews(productId, query = {}) {
  * - Requires a paid/fulfilled Order owned by `buyerId` containing `productId`.
  * - Prevents duplicate reviews per purchase (`409 Conflict`).
  */
+/** Purchases that may be reviewed: paid, or partially refunded. A fully refunded purchase may not. */
+export const REVIEWABLE_ORDER_STATUSES = Object.freeze(['paid', 'fulfilled', 'partially_refunded']);
+
+/** True when the review's purchase is still eligible (not refunded). */
+async function isPurchaseStillEligible(review) {
+  return Boolean(
+    await Order.exists({
+      _id: review.orderId,
+      buyerId: review.buyerId,
+      status: { $in: REVIEWABLE_ORDER_STATUSES },
+      'items.productId': review.productId,
+    }),
+  );
+}
+
 export async function createReview({ productId, buyerId, data }) {
   assertProductObjectId(productId);
   const product = await Product.findOne({ _id: productId, status: 'approved' }).lean();
@@ -175,7 +190,7 @@ export async function createReview({ productId, buyerId, data }) {
     const order = await Order.findOne({
       _id: new mongoose.Types.ObjectId(data.orderId),
       buyerId: buyerObjId,
-      status: { $in: ['paid', 'fulfilled'] },
+      status: { $in: REVIEWABLE_ORDER_STATUSES },
       'items.productId': prodObjId,
     }).lean();
 
@@ -186,7 +201,7 @@ export async function createReview({ productId, buyerId, data }) {
   } else {
     const paidOrders = await Order.find({
       buyerId: buyerObjId,
-      status: { $in: ['paid', 'fulfilled'] },
+      status: { $in: REVIEWABLE_ORDER_STATUSES },
       'items.productId': prodObjId,
     })
       .sort({ paidAt: -1, createdAt: -1 })
@@ -249,13 +264,32 @@ export async function listMyReviews(buyerId, query = {}) {
   ]);
 
   const items = await hydrateReviews(docs, { includeBuyer: false, includeProduct: true });
-  return { items, meta: buildMeta(total, pagination) };
+  const eligibleOrderIds = new Set(
+    (
+      await Order.find(
+        { _id: { $in: docs.map((d) => d.orderId) }, buyerId: filter.buyerId, status: { $in: REVIEWABLE_ORDER_STATUSES } },
+        { _id: 1 },
+      ).lean()
+    ).map((o) => String(o._id)),
+  );
+  return {
+    items: items.map((item, i) => ({
+      ...item,
+      // Edit is allowed while the purchase is not refunded; delete is always allowed.
+      canEdit: eligibleOrderIds.has(String(docs[i].orderId)),
+      canDelete: true,
+    })),
+    meta: buildMeta(total, pagination),
+  };
 }
 
 /** Author updates their own review and recomputes product rating. */
 export async function updateReview({ id, data }) {
   const existing = await getRawReviewById(id);
   if (!existing) throw ApiError.notFound('Review not found');
+  if (!(await isPurchaseStillEligible(existing))) {
+    throw ApiError.forbidden('This purchase was refunded, so its review can no longer be edited (you can still delete it)');
+  }
 
   const update = {};
   if (data.rating !== undefined) update.rating = data.rating;

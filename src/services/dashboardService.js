@@ -6,6 +6,8 @@ import { Review } from '../models/Review.js';
 import { SellerApplication } from '../models/SellerApplication.js';
 import { User } from '../models/User.js';
 import { sanitizeOrder } from './orderService.js';
+import { itemDownloadState } from './downloadService.js';
+import { REVIEWABLE_ORDER_STATUSES } from './reviewService.js';
 
 function roundMoney(value) {
   return Math.round((Number(value) || 0) * 100) / 100;
@@ -34,8 +36,9 @@ const kept = (field) => ({ $multiply: [field, KEPT_SHARE] });
  */
 export async function getBuyerDashboard(buyerId) {
   const buyerObjId = new mongoose.Types.ObjectId(buyerId);
+  const PURCHASED = [...SOLD_STATUSES, 'refunded'];
 
-  const [orderStats, recentOrdersDocs, reviewsCount] = await Promise.all([
+  const [orderStats, recentOrdersDocs, reviews, purchasedOrders] = await Promise.all([
     Order.aggregate([
       { $match: { buyerId: buyerObjId } },
       {
@@ -46,39 +49,102 @@ export async function getBuyerDashboard(buyerId) {
                 _id: '$status',
                 count: { $sum: 1 },
                 totalAmount: { $sum: '$total' },
+                refunded: { $sum: { $ifNull: ['$refundedAmount', 0] } },
+                items: { $sum: { $size: '$items' } },
               },
             },
-          ],
-          activeDownloads: [
-            { $match: { status: { $in: SOLD_STATUSES } } },
-            { $unwind: '$downloads' },
-            { $match: { 'downloads.revoked': false } },
-            { $count: 'count' },
           ],
         },
       },
     ]),
     Order.find({ buyerId: buyerObjId }).sort({ createdAt: -1, _id: -1 }).limit(5).lean(),
-    Review.countDocuments({ buyerId: buyerObjId }),
+    Review.find({ buyerId: buyerObjId }, { productId: 1, orderId: 1 }).lean(),
+    // Purchased orders only (bounded per buyer), for per-item download and review state.
+    Order.find(
+      { buyerId: buyerObjId, status: { $in: PURCHASED } },
+      { orderNumber: 1, status: 1, items: 1, downloads: 1, paidAt: 1, createdAt: 1 },
+    )
+      .sort({ paidAt: -1, createdAt: -1, _id: -1 })
+      .limit(500)
+      .lean(),
   ]);
 
-  const facet = orderStats[0] || { byStatus: [], activeDownloads: [] };
-  const statusMap = new Map(facet.byStatus.map((row) => [row._id, row]));
+  const statusMap = new Map((orderStats[0]?.byStatus || []).map((row) => [row._id, row]));
+  const sum = (statuses, key) => statuses.reduce((acc, st) => acc + (statusMap.get(st)?.[key] ?? 0), 0);
+  const ordersByStatus = Object.fromEntries([...statusMap].map(([status, row]) => [status, row.count]));
 
-  const paidRow = statusMap.get('paid') || { count: 0, totalAmount: 0 };
-  const pendingRow = statusMap.get('pending') || { count: 0, totalAmount: 0 };
-  const refundedRow = statusMap.get('refunded') || { count: 0, totalAmount: 0 };
-  const totalOrdersAll = facet.byStatus.reduce((sum, r) => sum + r.count, 0);
+  // Spent = what was paid minus what was refunded (fully refunded orders net to 0).
+  const totalSpent = sum(PURCHASED, 'totalAmount') - sum(PURCHASED, 'refunded');
+
+  const reviewed = new Set(reviews.map((r) => `${r.orderId}:${r.productId}`));
+  const downloadableProducts = new Set();
+  let downloadableItems = 0;
+  const purchasedItems = [];
+  const reviewablePurchases = [];
+  const reviewableSeen = new Set();
+
+  for (const order of purchasedOrders) {
+    const ents = new Map((order.downloads || []).map((d) => [String(d.itemId), d]));
+    for (const item of order.items || []) {
+      const state = itemDownloadState(order, item, ents.get(String(item._id)));
+      if (state.downloadable) {
+        downloadableItems += 1;
+        downloadableProducts.add(String(item.productId));
+      }
+      const isReviewed = reviewed.has(`${order._id}:${item.productId}`);
+      const entry = {
+        orderId: String(order._id),
+        orderNumber: order.orderNumber,
+        orderStatus: order.status,
+        itemId: String(item._id),
+        productId: String(item.productId),
+        title: item.title,
+        slug: item.slug,
+        thumbnailUrl: item.thumbnailUrl ?? '',
+        unitPrice: item.unitPrice,
+        quantity: item.quantity,
+        lineTotal: item.lineTotal,
+        purchasedAt: order.paidAt ?? order.createdAt,
+        downloadable: state.downloadable,
+        downloadStatus: state.status,
+        reviewed: isReviewed,
+      };
+      purchasedItems.push(entry);
+      const key = `${order._id}:${item.productId}`;
+      if (!isReviewed && REVIEWABLE_ORDER_STATUSES.includes(order.status) && !reviewableSeen.has(key)) {
+        reviewableSeen.add(key);
+        reviewablePurchases.push({
+          orderId: entry.orderId,
+          orderNumber: entry.orderNumber,
+          productId: entry.productId,
+          title: entry.title,
+          slug: entry.slug,
+          thumbnailUrl: entry.thumbnailUrl,
+          purchasedAt: entry.purchasedAt,
+        });
+      }
+    }
+  }
 
   return {
-    ordersCount: paidRow.count,
-    totalOrdersAll,
-    pendingOrdersCount: pendingRow.count,
-    refundedOrdersCount: refundedRow.count,
-    totalSpent: roundMoney(paidRow.totalAmount),
-    activeDownloadsCount: facet.activeDownloads[0]?.count ?? 0,
-    reviewsCount,
+    // Orders that were paid and not fully refunded.
+    totalPurchases: sum(SOLD_STATUSES, 'count'),
+    purchasedItemsCount: sum(SOLD_STATUSES, 'items'),
+    totalSpent: roundMoney(totalSpent),
+    totalRefunded: roundMoney(sum(PURCHASED, 'refunded')),
+    downloadableProductsCount: downloadableProducts.size,
+    downloadableItemsCount: downloadableItems,
+    reviewsCount: reviews.length,
+    ordersByStatus,
+    totalOrdersAll: [...statusMap.values()].reduce((acc, row) => acc + row.count, 0),
+    pendingOrdersCount: statusMap.get('pending')?.count ?? 0,
+    refundedOrdersCount: statusMap.get('refunded')?.count ?? 0,
+    recentPurchases: purchasedItems.filter((p) => p.orderStatus !== 'refunded').slice(0, 5),
+    reviewablePurchases,
     recentOrders: recentOrdersDocs.map(sanitizeOrder),
+    // Deprecated aliases kept for existing clients.
+    ordersCount: sum(SOLD_STATUSES, 'count'),
+    activeDownloadsCount: downloadableItems,
   };
 }
 

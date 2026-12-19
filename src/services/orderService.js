@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { Order } from '../models/Order.js';
+import { Payment } from '../models/Payment.js';
 import { Product } from '../models/Product.js';
 import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
@@ -43,6 +44,7 @@ export function sanitizeOrder(doc) {
     total: doc.total,
     currency: doc.currency ?? 'USD',
     status: doc.status,
+    refundedAmount: doc.refundedAmount ?? 0,
     paymentId: doc.paymentId ? String(doc.paymentId) : null,
     downloads: (doc.downloads || []).map((d) => ({
       itemId: String(d.itemId),
@@ -161,10 +163,46 @@ export async function getRawOrderById(id) {
   return Order.findById(id).lean();
 }
 
+/**
+ * Transaction summary for an order's payment, safe for the buyer: no Stripe
+ * identifiers. `null` when checkout was never started.
+ */
+function transactionSummary(payment) {
+  if (!payment) return null;
+  return {
+    id: String(payment._id),
+    status: payment.status,
+    amount: payment.amount,
+    currency: payment.currency ?? 'USD',
+    refundedAmount: payment.refund?.amount ?? 0,
+    refundedAt: payment.refund?.refundedAt ?? null,
+    failureMessage: payment.failureMessage || '',
+    createdAt: payment.createdAt ?? null,
+    updatedAt: payment.updatedAt ?? null,
+  };
+}
+
+/** Orders with their latest payment attached as `transaction`. */
+async function withTransactions(orders) {
+  if (orders.length === 0) return [];
+  const payments = await Payment.find({ orderId: { $in: orders.map((o) => o._id) } })
+    .sort({ createdAt: -1 })
+    .lean();
+  const byId = new Map(payments.map((p) => [String(p._id), p]));
+  const latestByOrder = new Map();
+  for (const p of payments) if (!latestByOrder.has(String(p.orderId))) latestByOrder.set(String(p.orderId), p);
+  return orders.map((o) => ({
+    ...sanitizeOrder(o),
+    // The payment that paid the order wins; otherwise the latest attempt.
+    transaction: transactionSummary(byId.get(String(o.paymentId)) ?? latestByOrder.get(String(o._id)) ?? null),
+  }));
+}
+
 export async function getOrderById(id) {
   const order = await getRawOrderById(id);
   if (!order) throw ApiError.notFound('Order not found');
-  return sanitizeOrder(order);
+  const [withTx] = await withTransactions([order]);
+  return withTx;
 }
 
 export async function listBuyerOrders(buyerId, query = {}) {
@@ -176,7 +214,7 @@ export async function listBuyerOrders(buyerId, query = {}) {
     Order.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
     Order.countDocuments(filter),
   ]);
-  return { items: items.map(sanitizeOrder), meta: buildMeta(total, pagination) };
+  return { items: await withTransactions(items), meta: buildMeta(total, pagination) };
 }
 
 /** Seller orders: only orders with seller's items, projecting strictly that seller's items. */
