@@ -17,6 +17,8 @@ const userSchema = new mongoose.Schema(
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     emailVerified: { type: Boolean, default: false },
     image: { type: String, default: null },
+    phone: { type: String, default: '', maxlength: 30 },
+    bio: { type: String, default: '', maxlength: 500 },
     role: { type: String, enum: ['buyer', 'seller', 'admin'], default: 'buyer' },
     status: { type: String, enum: ['active', 'suspended'], default: 'active' },
     sellerProfile: { type: mongoose.Schema.Types.Mixed, default: null },

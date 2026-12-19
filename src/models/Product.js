@@ -22,6 +22,7 @@ const productSchema = new mongoose.Schema(
     title: { type: String, required: true, trim: true },
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
     description: { type: String, required: true, trim: true },
+    shortDescription: { type: String, default: '', trim: true, maxlength: 200 },
     category: { type: String, required: true, lowercase: true, trim: true },
     tags: { type: [String], default: [] },
     price: { type: Number, required: true, min: 0 },

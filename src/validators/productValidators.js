@@ -44,6 +44,7 @@ export const createProductSchema = z
       .regex(slugPattern, 'Slug may only contain lowercase letters, numbers, and hyphens')
       .optional(),
     description: z.string().trim().min(20, 'Description must be at least 20 characters').max(10000),
+    shortDescription: z.string().trim().max(200, 'Short description must be 200 characters or fewer').default(''),
     category: z.string().trim().toLowerCase().min(2, 'Category is required').max(80),
     tags: tagsSchema.default([]),
     price: z.number().finite().min(MIN_PRICE, MIN_PRICE_MESSAGE).max(100000),
@@ -72,6 +73,7 @@ export const updateProductSchema = z
   .object({
     title: z.string().trim().min(3, 'Title must be at least 3 characters').max(140).optional(),
     description: z.string().trim().min(20, 'Description must be at least 20 characters').max(10000).optional(),
+    shortDescription: z.string().trim().max(200, 'Short description must be 200 characters or fewer').optional(),
     category: z.string().trim().toLowerCase().min(2).max(80).optional(),
     tags: tagsSchema.optional(),
     price: z.number().finite().min(MIN_PRICE, MIN_PRICE_MESSAGE).max(100000).optional(),
@@ -132,6 +134,7 @@ export const listProductsQuerySchema = z
     keyword: z.string().trim().max(120).optional(),
     category: z.string().trim().toLowerCase().max(80).optional(),
     tag: z.string().trim().toLowerCase().max(40).optional(),
+    seller: z.string().regex(/^[a-f\d]{24}$/i, 'seller must be a valid seller id').optional(),
     minPrice: priceParam,
     maxPrice: priceParam,
     min: priceParam,

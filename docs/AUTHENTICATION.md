@@ -57,7 +57,7 @@ Ownership always uses `req.auth.userId`; ids in the body are ignored.
 ## Privilege escalation
 
 - **Registration** (`/api/v1/auth/register`, and Better Auth's own `/api/auth/sign-up/email`): `role` and `status` are Better Auth fields with `input: false`, and our schema drops unknown keys. Every account starts as `buyer`/`active`.
-- **Profile** (`PATCH /api/v1/auth/me`): accepts only `name` and `image` (http/https only). Role, status, email and store fields are ignored.
+- **Profile** (`PATCH /api/v1/auth/me`): accepts only `name`, `image` (http/https only), `phone` and `bio`. Role, status, email and store fields are ignored.
 - **Role changes:** only `PATCH /api/v1/admin/users/:id`, admins only, never on themselves, and never leaving the platform without an active admin. Becoming a seller goes through an application that an admin approves.
 
 ## Blocked accounts

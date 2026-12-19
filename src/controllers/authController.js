@@ -28,6 +28,8 @@ export function publicProfile(user) {
     email: user.email,
     emailVerified: Boolean(user.emailVerified),
     image: user.image ?? null,
+    phone: user.phone ?? '',
+    bio: user.bio ?? '',
     role: user.role ?? 'buyer',
     status: user.status ?? 'active',
     blocked: user.status === 'suspended',
@@ -139,7 +141,9 @@ export async function updateMe(req, res) {
   const update = {};
   if (body.name !== undefined) update.name = body.name;
   if (body.image !== undefined) update.image = body.image === '' ? null : body.image;
-  if (Object.keys(update).length === 0) throw ApiError.badRequest('No updatable fields provided (allowed: name, image)');
+  if (body.phone !== undefined) update.phone = body.phone;
+  if (body.bio !== undefined) update.bio = body.bio;
+  if (Object.keys(update).length === 0) throw ApiError.badRequest('No updatable fields provided (allowed: name, image, phone, bio)');
 
   const user = await User.findByIdAndUpdate(
     req.auth.userId,

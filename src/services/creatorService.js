@@ -1,4 +1,6 @@
+import mongoose from 'mongoose';
 import { User } from '../models/User.js';
+import { Product } from '../models/Product.js';
 import { getPagination, buildMeta } from '../utils/pagination.js';
 
 function parseProfile(raw) {
@@ -81,4 +83,27 @@ export async function listFeaturedCreators(query = {}) {
   });
 
   return { items, meta: buildMeta(total, pagination) };
+}
+
+/**
+ * Public profile of one active seller, or null. Safe fields only: never email,
+ * phone, payout or auth data.
+ */
+export async function getPublicCreator(id) {
+  if (!mongoose.isValidObjectId(id)) return null;
+  const user = await User.findOne(
+    { _id: id, role: 'seller', status: 'active' },
+    'name image sellerProfile createdAt',
+  ).lean();
+  if (!user) return null;
+  const profile = parseProfile(user.sellerProfile);
+  return {
+    id: String(user._id),
+    name: user.name ?? '',
+    shopName: profile?.shopName ?? user.name ?? '',
+    image: profile?.logoUrl || user.image || '',
+    bio: profile?.bio ?? '',
+    productCount: await Product.countDocuments({ sellerId: user._id, status: 'approved' }),
+    joinedAt: user.createdAt ?? null,
+  };
 }

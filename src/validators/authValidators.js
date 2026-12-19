@@ -10,7 +10,12 @@ import { z } from 'zod';
 export const registerSchema = z.object({
   name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80),
   email: z.email('Invalid email address').max(254).transform((value) => value.toLowerCase()),
-  password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+  password: z
+    .string()
+    .min(6, 'Password must be at least 6 characters')
+    .max(128)
+    .regex(/[A-Z]/, 'Password needs at least one uppercase letter')
+    .regex(/[a-z]/, 'Password needs at least one lowercase letter'),
   roleChoice: z.enum(['buyer', 'seller']).default('buyer'),
 });
 
@@ -30,6 +35,13 @@ export const profileUpdateSchema = z.object({
     })
     .nullable()
     .optional(),
+  phone: z
+    .string()
+    .trim()
+    .max(30, 'Phone must be 30 characters or fewer')
+    .regex(/^[0-9+()\-\s]*$/, 'Phone may only contain digits, spaces, "+", "-" and brackets')
+    .optional(),
+  bio: z.string().trim().max(500, 'Bio must be 500 characters or fewer').optional(),
 });
 
 /** Admin-controlled account changes (PATCH /v1/admin/users/:id). */

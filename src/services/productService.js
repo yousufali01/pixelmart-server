@@ -127,6 +127,7 @@ export function publicProduct(doc, sellerDoc = null) {
     title: doc.title,
     slug: doc.slug,
     description: doc.description,
+    shortDescription: doc.shortDescription ?? '',
     category: doc.category,
     tags: doc.tags ?? [],
     price: doc.price,
@@ -161,6 +162,7 @@ export function privateProduct(doc) {
     title: doc.title,
     slug: doc.slug,
     description: doc.description,
+    shortDescription: doc.shortDescription ?? '',
     category: doc.category,
     tags: doc.tags ?? [],
     price: doc.price,
@@ -259,6 +261,7 @@ function buildPublicFilter(query) {
   const and = [];
   if (query.category) filter.category = query.category;
   if (query.tag) filter.tags = query.tag;
+  if (query.seller) filter.sellerId = new mongoose.Types.ObjectId(query.seller);
   if (query.featured !== undefined) filter.isFeatured = query.featured;
   // Price range is applied on the effective price in listPublicProducts (see priceStages).
   if (query.minRating !== undefined) filter['rating.avg'] = { $gte: query.minRating };
@@ -331,7 +334,16 @@ export async function listFeaturedProducts(query = {}) {
     Product.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
     Product.countDocuments(filter),
   ]);
-  return { items: await toPublicProductsWithSellers(docs), meta: buildMeta(total, pagination) };
+  // The home page always needs a full row: when fewer products are flagged than asked for,
+  // top up the first page with other approved products (best-selling, then newest).
+  if (pagination.skip === 0 && docs.length < pagination.limit) {
+    const extra = await Product.find({ status: 'approved', isFeatured: { $ne: true } })
+      .sort({ 'stats.salesCount': -1, createdAt: -1, _id: -1 })
+      .limit(pagination.limit - docs.length)
+      .lean();
+    docs.push(...extra);
+  }
+  return { items: await toPublicProductsWithSellers(docs), meta: buildMeta(Math.max(total, docs.length), pagination) };
 }
 
 /** Public trending approved products ranked by salesCount then rating. */
@@ -392,7 +404,7 @@ export async function listSellerProducts(sellerId, query = {}) {
   const filter = { sellerId: new mongoose.Types.ObjectId(sellerId) };
   if (query.status) filter.status = query.status;
   if (query.category) filter.category = query.category;
-  if (query.q) filter.$text = { $search: query.q };
+  Object.assign(filter, buildSearchClause(query.q));
 
   const pagination = getPagination(query);
   const [items, total] = await Promise.all([
@@ -422,6 +434,7 @@ export const REVIEWED_PRODUCT_FIELDS = Object.freeze([
   'title',
   'slug',
   'description',
+  'shortDescription',
   'category',
   'price',
   'salePrice',
@@ -502,6 +515,7 @@ export async function createProduct({ sellerId, data }) {
       title: data.title,
       slug,
       description: data.description,
+      shortDescription: data.shortDescription ?? '',
       category: data.category,
       tags: data.tags ?? [],
       price: data.price,
@@ -571,6 +585,7 @@ export async function updateProduct({ id, data, actor = {} }) {
   const fields = [
     'title',
     'description',
+    'shortDescription',
     'category',
     'tags',
     'price',
@@ -657,7 +672,7 @@ export async function listAdminProducts(query = {}) {
     }
     filter.sellerId = new mongoose.Types.ObjectId(query.sellerId);
   }
-  if (query.q) filter.$text = { $search: query.q };
+  Object.assign(filter, buildSearchClause(query.q));
 
   const pagination = getPagination(query);
   const sort = query.sort ? findSort(query.sort) : SORT_MAP.newest;

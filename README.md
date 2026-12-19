@@ -4,6 +4,46 @@ Multi-vendor digital product marketplace REST API built with **Express 5 (ESM)**
 
 ---
 
+## Purpose
+
+PixelMart is a multi-vendor marketplace where independent creators publish and sell digital products (templates, UI kits, source code, graphics, e-books) and buyers discover, purchase and securely download them. This repository is its API.
+
+- **Live site:** https://pixelmartclient.vercel.app
+- **Live API:** https://pixelmartserver-three.vercel.app
+- **Client repository:** https://github.com/yousufali01/pixelmart-client
+
+## Key Features
+
+- Three roles (buyer, seller, admin) with server-side role and ownership checks
+- Email/password and Google sign-in through Better Auth with the MongoDB adapter
+- Product search, filters, sorting and pagination in MongoDB
+- Seller applications, product moderation and private file storage with signed downloads
+- Stripe Checkout verified by signed webhooks; 10% platform commission
+- Verified-purchase reviews and admin moderation
+- Buyer, seller and admin dashboards built with aggregation pipelines
+- AI product recommendations over approved products only
+
+## npm Packages
+
+| Package | Used for |
+|---|---|
+| `express`, `cors`, `helmet`, `express-rate-limit` | HTTP API and protection |
+| `better-auth`, `mongodb`, `jsonwebtoken` | Authentication and tokens |
+| `mongoose` | MongoDB models and queries |
+| `zod` | Input validation |
+| `stripe` | Payments and webhooks |
+| `aws4fetch`, `multer` | Private R2/S3 storage and uploads |
+| `pino`, `pino-http` | Logging |
+| `dotenv` | Environment variables |
+| `@vercel/config` | Deployment |
+| `vitest`, `supertest`, `mongodb-memory-server`, `nodemon` | Development and tests |
+
+## How Better Auth is verified by Express
+
+Express accepts an access JWT issued after Better Auth checked the password, a Better Auth session token, or the Better Auth session cookie. It verifies the credential on the server, then reads the user's current role and status from MongoDB. A role sent by the client, or carried inside the token, is never trusted. Details: [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md).
+
+---
+
 ## Tech Stack
 
 - **Runtime:** Node.js >= 20 (`"type": "module"`)
@@ -95,7 +135,8 @@ npm test
 - **Auth Wrapper (`/api/v1/auth`):** `POST /register`, `POST /login`, `POST /logout`, `POST /refresh`, `GET /me`, `PATCH /me`
 - **Seller Applications (`/api/v1/seller-applications`):** `POST /`, `GET /me`, `GET /`, `GET /:id`, `POST /:id/approve`, `POST /:id/reject`
 - **Categories:** `GET /api/v1/categories`, Admin `POST|PATCH|DELETE /api/v1/admin/categories`
-- **Public Products (`/api/v1/products`):** `GET /`, `GET /featured`, `GET /trending`, `GET /:id/preview`, `GET /:id/reviews`, `POST /:id/reviews`, `GET /:slug`
+- **Public Products (`/api/v1/products`):** `GET /`, `GET /featured` (tops up to `limit`), `GET /trending`, `GET /:id/preview`, `GET /:id/reviews`, `POST /:id/reviews`, `GET /:slug`
+- **Creators:** `GET /api/v1/creators`, `GET /api/v1/creators/:id` (public seller profile; their products: `GET /api/v1/products?seller=<id>`)
 - **Seller Catalog & Uploads:** `/api/v1/seller/products/*`, `POST /api/v1/seller/uploads`, `POST /api/v1/seller/uploads/presign`
 - **Orders & Seller Fulfillment:** `/api/v1/orders/*`, `/api/v1/seller/orders/*`
 - **Payments & Webhooks:** `POST /api/v1/payments/checkout`, `POST /api/v1/payments/webhook`, `GET /api/v1/payments/:id`, `POST /api/v1/admin/payments/:id/refund`

@@ -1,7 +1,7 @@
 import { betterAuth } from 'better-auth';
 import { mongodbAdapter } from 'better-auth/adapters/mongodb';
 import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
-import { APIError, isAPIError } from 'better-auth/api';
+import { APIError, createAuthMiddleware, isAPIError } from 'better-auth/api';
 import { MongoClient, ObjectId } from 'mongodb';
 import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
@@ -123,7 +123,18 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
     // Browser clients from these origins pass Better Auth's CSRF origin check.
     trustedOrigins,
     database: mongodbAdapter(mongoClient.db(resolvedDb), isReplicaSet ? { client: mongoClient } : {}),
-    emailAndPassword: { enabled: true, minPasswordLength: 8 },
+    emailAndPassword: { enabled: true, minPasswordLength: 6 },
+    // The assignment's password rule, enforced on Better Auth's own endpoints too.
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        const field = { '/sign-up/email': 'password', '/change-password': 'newPassword' }[ctx.path];
+        if (!field) return;
+        const password = String(ctx.body?.[field] ?? '');
+        if (!/[A-Z]/.test(password) || !/[a-z]/.test(password)) {
+          throw new APIError('BAD_REQUEST', { message: 'Password needs at least one uppercase and one lowercase letter' });
+        }
+      }),
+    },
     ...(googleConfigured
       ? {
           socialProviders: {

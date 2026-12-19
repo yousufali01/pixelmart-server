@@ -67,13 +67,10 @@ function scoreKeywordDoc(doc, tokens) {
 async function keywordSearchApproved(query, limit) {
   const tokens = extractTokens(query);
 
-  const [textMatches, tokenMatches] = await Promise.all([
-    Product.find({ status: 'approved', $text: { $search: query } }, { score: { $meta: 'textScore' } })
-      .sort({ score: { $meta: 'textScore' }, 'rating.avg': -1, 'stats.salesCount': -1 })
-      .limit(limit * 2)
-      .lean(),
+  // Regex matching only: works whether or not the text index has been built.
+  const tokenMatches =
     tokens.length > 0
-      ? Product.find({
+      ? await Product.find({
           status: 'approved',
           $or: tokens.flatMap((token) => {
             const rx = new RegExp(escapeRegex(token), 'i');
@@ -81,13 +78,18 @@ async function keywordSearchApproved(query, limit) {
           }),
         })
           .sort({ 'rating.avg': -1, 'stats.salesCount': -1 })
-          .limit(limit * 2)
+          .limit(limit * 4)
           .lean()
-      : [],
-  ]);
+      : [];
+  // Most matching words first; ties keep the rating/sales order.
+  const hits = (doc) => {
+    const hay = [doc.title, doc.category, ...(doc.tags || []), doc.description].join(' ').toLowerCase();
+    return tokens.filter((t) => hay.includes(t)).length;
+  };
+  tokenMatches.sort((a, b) => hits(b) - hits(a));
 
   const byId = new Map();
-  for (const doc of [...textMatches, ...tokenMatches]) {
+  for (const doc of tokenMatches) {
     const id = String(doc._id);
     if (!byId.has(id)) byId.set(id, doc);
   }

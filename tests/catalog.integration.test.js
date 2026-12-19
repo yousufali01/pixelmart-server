@@ -497,7 +497,13 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
 
     const featured = await request(app).get('/api/v1/products/featured?limit=5');
     expect(featured.status).toBe(200);
-    expect(featured.body.data.every((p) => p.isFeatured === true && p.status === 'approved')).toBe(true);
+    expect(featured.body.data.every((p) => p.status === 'approved')).toBe(true);
+    // Flagged products lead; the rest of the row is topped up, best-selling first, without duplicates.
+    const flags = featured.body.data.map((p) => p.isFeatured);
+    expect(flags).toEqual([...flags].sort((a, b) => b - a));
+    expect(flags[0]).toBe(true);
+    expect(featured.body.data.length).toBeGreaterThan(flags.filter(Boolean).length);
+    expect(new Set(featured.body.data.map((p) => p.id)).size).toBe(featured.body.data.length);
   });
 
   it('supports both page/limit and offset/limit pagination', async () => {
