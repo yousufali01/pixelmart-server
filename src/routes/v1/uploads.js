@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { requireAuth, requireRole } from '../../auth/guards.js';
+import { verifySeller } from '../../auth/guards.js';
 import { parseAssetUploads } from '../../middlewares/upload.js';
 import { presignUploadSchema, confirmUploadSchema } from '../../validators/uploadValidators.js';
 import * as storageService from '../../services/storageService.js';
@@ -23,7 +23,7 @@ import { isMediaStorageKey } from '../../services/filePolicy.js';
  */
 const router = Router();
 
-router.use(requireAuth, requireRole('seller', 'admin'));
+router.use(verifySeller);
 
 router.post(
   '/',

@@ -491,12 +491,12 @@ describe('seller application lifecycle & ownership', () => {
     expect(res.status).toBe(409);
   });
 
-  it('blocks an existing seller from applying (409)', async () => {
+  it('blocks an existing seller from applying (403, verifyBuyer)', async () => {
     const res = await request(app)
       .post('/api/v1/seller-applications')
       .set(bearer(seededSeller.token))
       .send({ shopName: 'Seller Again', bio: 'An already approved seller trying to re-apply here.', category: 'Web Themes' });
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(403); // wrong role: only buyers may apply
   });
 
   it('validates required form fields (400)', async () => {
@@ -583,12 +583,12 @@ describe('seller application lifecycle & ownership', () => {
     expect(res.status).toBe(409);
   });
 
-  it('the promoted seller can no longer apply (409)', async () => {
+  it('the promoted seller can no longer apply (403, verifyBuyer)', async () => {
     const res = await request(app)
       .post('/api/v1/seller-applications')
       .set(bearer(applicantA.token))
       .send({ shopName: 'Aurora Again', bio: 'Trying to apply again after already being approved.', category: 'Illustrations' });
-    expect(res.status).toBe(409);
+    expect(res.status).toBe(403); // wrong role: only buyers may apply
   });
 
   it('admin rejection stores the note and keeps the buyer a buyer', async () => {

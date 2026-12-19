@@ -1,8 +1,8 @@
 import { betterAuth } from 'better-auth';
 import { mongodbAdapter } from 'better-auth/adapters/mongodb';
 import { fromNodeHeaders, toNodeHandler } from 'better-auth/node';
-import { isAPIError } from 'better-auth/api';
-import { MongoClient } from 'mongodb';
+import { APIError, isAPIError } from 'better-auth/api';
+import { MongoClient, ObjectId } from 'mongodb';
 import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 import { logger } from '../utils/logger.js';
@@ -17,6 +17,7 @@ import { logger } from '../utils/logger.js';
  */
 
 let mongoClient = null;
+let authDbName = null;
 let authInstance = null;
 
 /** Resolve the database name: explicit arg → MONGODB_DB_NAME → URI path → 'pixelmart'. */
@@ -85,6 +86,7 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
   if (authInstance) return authInstance;
 
   const resolvedDb = resolveDbName(uri, dbName);
+  authDbName = resolvedDb;
   mongoClient = new MongoClient(uri);
   await mongoClient.connect();
 
@@ -159,6 +161,24 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
     },
     session: { modelName: 'sessions' },
     account: { modelName: 'accounts' },
+    // A suspended account never gets a session, through our /api/v1/auth routes or
+    // Better Auth's own /api/auth endpoints (email sign-in, Google). Runs after the
+    // password check, so a wrong password is still a plain 401.
+    databaseHooks: {
+      session: {
+        create: {
+          before: async (session) => {
+            const users = mongoClient.db(resolvedDb).collection('users');
+            const id = String(session.userId);
+            const user = await users.findOne(
+              { _id: /^[a-f\d]{24}$/i.test(id) ? new ObjectId(id) : id },
+              { projection: { status: 1 } },
+            );
+            if (user?.status === 'suspended') throw new APIError('FORBIDDEN', { message: 'Account suspended' });
+          },
+        },
+      },
+    },
     verification: { modelName: 'verification' },
   });
 
@@ -173,6 +193,11 @@ export async function initAuth({ uri = env.MONGO_URI, dbName } = {}) {
 export function getAuth() {
   if (!authInstance) throw new Error('Better Auth not initialized — call initAuth() first');
   return authInstance;
+}
+
+/** Better Auth's own database (users/sessions/accounts), or null before initAuth. */
+export function getAuthDb() {
+  return mongoClient && authDbName ? mongoClient.db(authDbName) : null;
 }
 
 /** Initialized instance or null — used by guards/app assembly in degraded boot. */

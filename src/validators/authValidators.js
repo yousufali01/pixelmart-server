@@ -23,7 +23,8 @@ export const loginSchema = z.object({
 export const profileUpdateSchema = z.object({
   name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80).optional(),
   image: z
-    .union([z.url('Image must be a valid URL'), z.literal('')])
+    // http(s) only: the image is rendered by the client, so javascript:/data: URLs are refused.
+    .union([z.url({ protocol: /^https?$/, message: 'Image must be a valid http(s) URL' }), z.literal('')])
     .refine((value) => value === '' || value.length <= 2048, {
       message: 'Image URL must be at most 2048 characters',
     })

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { requireAuth, requireRole, requireOwnership } from '../../auth/guards.js';
+import { requireOwnership, verifySeller } from '../../auth/guards.js';
 import { getRawProductById } from '../../services/productService.js';
 import * as productController from '../../controllers/productController.js';
 
@@ -15,7 +15,7 @@ const ownsProduct = requireOwnership(async (req) => {
   return product?.sellerId ?? null;
 });
 
-router.use(requireAuth, requireRole('seller', 'admin'));
+router.use(verifySeller);
 
 router.get('/', asyncHandler(productController.listSeller));
 router.post('/', asyncHandler(productController.createSeller));

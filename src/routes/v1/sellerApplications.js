@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { requireAuth, requireRole, requireOwnership } from '../../auth/guards.js';
+import { requireAuth, requireOwnership, verifyAdmin, verifyBuyer } from '../../auth/guards.js';
 import * as controller from '../../controllers/sellerApplicationController.js';
 import { getApplicationById } from '../../services/sellerApplicationService.js';
 
@@ -10,9 +10,9 @@ import { getApplicationById } from '../../services/sellerApplicationService.js';
  */
 const router = Router();
 
-router.post('/', requireAuth, asyncHandler(controller.create));
+router.post('/', verifyBuyer, asyncHandler(controller.create));
 router.get('/me', requireAuth, asyncHandler(controller.me));
-router.get('/', requireAuth, requireRole('admin'), asyncHandler(controller.list));
+router.get('/', verifyAdmin, asyncHandler(controller.list));
 router.get(
   '/:id',
   requireAuth,
@@ -22,7 +22,7 @@ router.get(
   }),
   asyncHandler(controller.getById),
 );
-router.post('/:id/approve', requireAuth, requireRole('admin'), asyncHandler(controller.approve));
-router.post('/:id/reject', requireAuth, requireRole('admin'), asyncHandler(controller.reject));
+router.post('/:id/approve', verifyAdmin, asyncHandler(controller.approve));
+router.post('/:id/reject', verifyAdmin, asyncHandler(controller.reject));
 
 export default router;

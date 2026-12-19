@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { requireAuth, requireRole } from '../../auth/guards.js';
+import { verifyAdmin } from '../../auth/guards.js';
 import * as adminUserController from '../../controllers/adminUserController.js';
 import * as categoryController from '../../controllers/categoryController.js';
 import * as productController from '../../controllers/productController.js';
@@ -12,7 +12,7 @@ import * as dashboardController from '../../controllers/dashboardController.js';
 /** /api/v1/admin — admin-only management endpoints (API_SPECIFICATION.md §2, §3, §6, §8, §11). */
 const router = Router();
 
-router.use(requireAuth, requireRole('admin'));
+router.use(verifyAdmin);
 
 // Users
 router.get('/users', asyncHandler(adminUserController.listUsers));
