@@ -21,6 +21,15 @@ const CHECKOUT_LOCK_MS = 30 * 1000;
 /** A `processing` event claim older than this is treated as abandoned (crashed worker). */
 const STALE_EVENT_CLAIM_MS = 5 * 60 * 1000;
 
+/** Raised inside the paid-order transaction when a finite-stock product cannot be decremented. */
+class StockShortageError extends Error {
+  constructor(productId) {
+    super(`Insufficient stock for product ${productId}`);
+    this.name = 'StockShortageError';
+    this.productId = String(productId);
+  }
+}
+
 const toCents = (amount) => Math.round(Number(amount || 0) * 100);
 const fromCents = (cents) => Math.round(cents) / 100;
 
@@ -87,12 +96,60 @@ function withQuery(url, params) {
   return `${url}${url.includes('?') ? '&' : '?'}${query}`;
 }
 
+/** Deployment hosts that serve this API, never the browser-facing checkout app. */
+function apiDeploymentHosts() {
+  return new Set(
+    [process.env.VERCEL_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]
+      .filter(Boolean)
+      .map((host) => String(host).replace(/^https?:\/\//i, '').replace(/\/+$/, '').split('/')[0]),
+  );
+}
+
+function hostOf(value) {
+  try {
+    return new URL(value).hostname;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Browser origin for the checkout success/cancel pages. Prefer a deployed
+ * frontend from CLIENT_ORIGIN and never fall back to this API's deployment host.
+ */
+function resolveFrontendOrigin() {
+  const apiHosts = apiDeploymentHosts();
+  const candidates = env.CORS_ORIGINS.filter((origin) => origin && origin !== '*');
+  const browserOrigins = candidates.filter((origin) => {
+    const host = hostOf(origin);
+    return Boolean(host) && !apiHosts.has(host);
+  });
+  const deployed = browserOrigins.find((origin) => !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(origin));
+  return deployed || browserOrigins[0] || candidates[0] || 'http://localhost:5173';
+}
+
 function resolveCheckoutUrls(orderId) {
-  const origin = env.CORS_ORIGINS[0] || 'http://localhost:5173';
+  const origin = resolveFrontendOrigin();
+  const apiHosts = apiDeploymentHosts();
+  // An explicitly configured return URL wins unless it points at this API's
+  // deployment (a misconfiguration that would strand the buyer on the backend).
+  const configuredSuccess = env.STRIPE_SUCCESS_URL && !apiHosts.has(hostOf(env.STRIPE_SUCCESS_URL))
+    ? env.STRIPE_SUCCESS_URL
+    : null;
+  const configuredCancel = env.STRIPE_CANCEL_URL && !apiHosts.has(hostOf(env.STRIPE_CANCEL_URL))
+    ? env.STRIPE_CANCEL_URL
+    : null;
+
+  const successBase = configuredSuccess || `${origin}/checkout/success`;
+  // Stripe replaces this exact literal; URLSearchParams would percent-encode it.
+  const successUrl = successBase.includes('{CHECKOUT_SESSION_ID}')
+    ? successBase
+    : `${successBase}${successBase.includes('?') ? '&' : '?'}session_id={CHECKOUT_SESSION_ID}`;
+
   return {
-    successUrl: env.STRIPE_SUCCESS_URL || `${origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
+    successUrl,
     // The cancel page gets the order id so it can show the order's real state.
-    cancelUrl: withQuery(env.STRIPE_CANCEL_URL || `${origin}/checkout/cancel`, { order_id: String(orderId) }),
+    cancelUrl: withQuery(configuredCancel || `${origin}/checkout/cancel`, { order_id: String(orderId) }),
   };
 }
 
@@ -129,9 +186,29 @@ async function assertTrustedOrderAmounts(order) {
   }
 
   const productIds = (order.items || []).map((i) => i.productId);
-  const approved = await Product.countDocuments({ _id: { $in: productIds }, status: 'approved' });
-  if (approved !== new Set(productIds.map(String)).size) {
-    throw ApiError.conflict('A product in this order is no longer available; please create a new order');
+  const products = await Product.find(
+    { _id: { $in: productIds } },
+    { _id: 1, title: 1, status: 1, price: 1, salePrice: 1, stock: 1 },
+  ).lean();
+  const productById = new Map(products.map((p) => [String(p._id), p]));
+
+  for (const item of order.items || []) {
+    const product = productById.get(String(item.productId));
+    if (!product || product.status !== 'approved') {
+      throw ApiError.conflict('A product in this order is no longer available; please create a new order');
+    }
+    // Charge only the product's current database price. A seller price change
+    // after the order was created must not be paid at the stale snapshot price.
+    const currentPrice =
+      product.salePrice !== null && product.salePrice !== undefined ? product.salePrice : product.price;
+    if (toCents(currentPrice) !== toCents(item.unitPrice)) {
+      throw ApiError.conflict(`The price of "${item.title}" has changed; please create a new order`);
+    }
+    if (product.stock !== null && product.stock !== undefined && item.quantity > product.stock) {
+      throw ApiError.conflict(
+        `Insufficient stock for "${item.title}" (only ${product.stock} left); please update your order`,
+      );
+    }
   }
 }
 
@@ -455,75 +532,107 @@ async function processCheckoutPaid(event) {
     ).toObject();
   }
 
-  return runTransaction(async (dbSession) => {
-    const entitlements = (order.items || []).map((item) => ({
-      itemId: item._id,
-      productId: item.productId,
-      tokenVersion: 1,
-      maxDownloads: 20,
-      usedCount: 0,
-      lastDownloadedAt: null,
-      revoked: false,
-    }));
+  try {
+    return await runTransaction(async (dbSession) => {
+      const entitlements = (order.items || []).map((item) => ({
+        itemId: item._id,
+        productId: item.productId,
+        tokenVersion: 1,
+        maxDownloads: 20,
+        usedCount: 0,
+        lastDownloadedAt: null,
+        revoked: false,
+      }));
 
-    // The status guard makes fulfilment happen at most once, even across concurrent deliveries.
-    const paidOrder = await Order.findOneAndUpdate(
-      { _id: order._id, status: { $in: ['pending', 'failed'] } },
-      {
-        $set: {
-          status: 'paid',
-          paidAt: new Date(),
-          paymentId: payment._id,
-          'items.$[].status': 'paid',
-          downloads: entitlements,
+      // The status guard makes fulfilment happen at most once, even across concurrent deliveries.
+      const paidOrder = await Order.findOneAndUpdate(
+        { _id: order._id, status: { $in: ['pending', 'failed'] } },
+        {
+          $set: {
+            status: 'paid',
+            paidAt: new Date(),
+            paymentId: payment._id,
+            'items.$[].status': 'paid',
+            downloads: entitlements,
+          },
         },
-      },
-      { session: dbSession, returnDocument: 'after' },
-    ).lean();
-    if (!paidOrder) {
-      return { received: true, duplicate: true, reason: 'already_fulfilled', eventId: event.id };
-    }
+        { session: dbSession, returnDocument: 'after' },
+      ).lean();
+      if (!paidOrder) {
+        return { received: true, duplicate: true, reason: 'already_fulfilled', eventId: event.id };
+      }
 
-    await Payment.updateOne(
-      { _id: payment._id },
-      {
-        $set: { status: 'succeeded', stripePaymentIntentId: intentId ?? payment.stripePaymentIntentId, failureMessage: '' },
-        ...recordEventOn(event),
-      },
-      { session: dbSession },
-    );
-    // Any other session still open for this order can no longer be paid usefully.
-    await Payment.updateMany(
-      { orderId: order._id, status: 'requires_payment', _id: { $ne: payment._id } },
-      { $set: { status: 'expired' } },
-      { session: dbSession },
-    );
-
-    const sellerSoldCounts = new Map();
-    for (const item of order.items || []) {
-      await Product.updateOne(
-        { _id: item.productId },
-        { $inc: { 'stats.salesCount': item.quantity, 'stats.revenue': item.lineTotal } },
+      await Payment.updateOne(
+        { _id: payment._id },
+        {
+          $set: { status: 'succeeded', stripePaymentIntentId: intentId ?? payment.stripePaymentIntentId, failureMessage: '' },
+          ...recordEventOn(event),
+        },
         { session: dbSession },
       );
-      const sellerKey = String(item.sellerId);
-      sellerSoldCounts.set(sellerKey, (sellerSoldCounts.get(sellerKey) || 0) + item.quantity);
-    }
-    await User.updateOne(
-      { _id: order.buyerId },
-      { $inc: { 'stats.totalOrders': 1, 'stats.totalSpent': order.total } },
-      { session: dbSession },
-    );
-    for (const [sellerId, soldQty] of sellerSoldCounts.entries()) {
+      // Any other session still open for this order can no longer be paid usefully.
+      await Payment.updateMany(
+        { orderId: order._id, status: 'requires_payment', _id: { $ne: payment._id } },
+        { $set: { status: 'expired' } },
+        { session: dbSession },
+      );
+
+      const sellerSoldCounts = new Map();
+      for (const item of order.items || []) {
+        // Validate and decrement finite stock inside the same transaction that
+        // claims the order, so a paid order deducts each unit exactly once.
+        const product = await Product.findById(item.productId, { stock: 1 }, { session: dbSession }).lean();
+        if (!product) throw new StockShortageError(item.productId);
+        if (product.stock !== null && product.stock !== undefined) {
+          const decremented = await Product.updateOne(
+            { _id: item.productId, stock: { $gte: item.quantity } },
+            { $inc: { stock: -item.quantity } },
+            { session: dbSession },
+          );
+          if (decremented.modifiedCount !== 1) throw new StockShortageError(item.productId);
+        }
+        await Product.updateOne(
+          { _id: item.productId },
+          { $inc: { 'stats.salesCount': item.quantity, 'stats.revenue': item.lineTotal } },
+          { session: dbSession },
+        );
+        const sellerKey = String(item.sellerId);
+        sellerSoldCounts.set(sellerKey, (sellerSoldCounts.get(sellerKey) || 0) + item.quantity);
+      }
       await User.updateOne(
-        { _id: new mongoose.Types.ObjectId(sellerId) },
-        { $inc: { 'stats.totalSold': soldQty } },
+        { _id: order.buyerId },
+        { $inc: { 'stats.totalOrders': 1, 'stats.totalSpent': order.total } },
         { session: dbSession },
       );
-    }
+      for (const [sellerId, soldQty] of sellerSoldCounts.entries()) {
+        await User.updateOne(
+          { _id: new mongoose.Types.ObjectId(sellerId) },
+          { $inc: { 'stats.totalSold': soldQty } },
+          { session: dbSession },
+        );
+      }
 
-    return { received: true, duplicate: false, orderId: String(order._id), eventId: event.id };
-  });
+      return { received: true, duplicate: false, orderId: String(order._id), eventId: event.id };
+    });
+  } catch (err) {
+    if (err instanceof StockShortageError) {
+      // The card was charged but the inventory race was lost. Never fulfil
+      // without stock: record it for review and use the existing automatic
+      // refund path so the buyer is made whole and Stripe stops retrying.
+      logger.warn(
+        { eventId: event.id, orderId: String(order._id), productId: err.productId },
+        'Paid order could not be fulfilled because stock ran out',
+      );
+      return handleOrphanedPayment(event, {
+        session,
+        intentId,
+        order,
+        payment,
+        reason: 'insufficient_stock',
+      });
+    }
+    throw err;
+  }
 }
 
 /**

@@ -27,6 +27,17 @@ const productSchema = new mongoose.Schema(
     price: { type: Number, required: true, min: 0 },
     currency: { type: String, default: 'USD', enum: ['USD'] },
     salePrice: { type: Number, default: null, min: 0 },
+    // Optional license/unit inventory. `null` = unlimited (digital goods default);
+    // a finite number is validated at order creation and decremented atomically on payment.
+    stock: {
+      type: Number,
+      default: null,
+      min: 0,
+      validate: {
+        validator: (value) => value === null || (Number.isInteger(value) && value >= 0),
+        message: 'Stock must be a non-negative integer or null',
+      },
+    },
     thumbnailUrl: { type: String, default: '', trim: true },
     galleryUrls: { type: [String], default: [] },
     files: { type: [productFileSchema], default: [] },

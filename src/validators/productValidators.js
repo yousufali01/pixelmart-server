@@ -48,6 +48,8 @@ export const createProductSchema = z
     tags: tagsSchema.default([]),
     price: z.number().finite().min(MIN_PRICE, MIN_PRICE_MESSAGE).max(100000),
     salePrice: z.number().finite().min(MIN_PRICE, `Sale ${MIN_PRICE_MESSAGE.toLowerCase()}`).max(100000).nullable().optional(),
+    // Optional inventory. Omit or send null for unlimited (digital goods default).
+    stock: z.number().int('Stock must be a whole number').min(0, 'Stock cannot be negative').max(1_000_000).nullable().optional(),
     thumbnailUrl: urlOrEmpty.default(''),
     galleryUrls: z.array(httpUrl('Gallery items must be valid http(s) URLs').max(2048)).max(12).default([]),
     previewUrl: urlOrEmpty.nullable().optional(),
@@ -74,6 +76,7 @@ export const updateProductSchema = z
     tags: tagsSchema.optional(),
     price: z.number().finite().min(MIN_PRICE, MIN_PRICE_MESSAGE).max(100000).optional(),
     salePrice: z.number().finite().min(MIN_PRICE, `Sale ${MIN_PRICE_MESSAGE.toLowerCase()}`).max(100000).nullable().optional(),
+    stock: z.number().int('Stock must be a whole number').min(0, 'Stock cannot be negative').max(1_000_000).nullable().optional(),
     thumbnailUrl: urlOrEmpty.optional(),
     galleryUrls: z.array(httpUrl('Gallery items must be valid http(s) URLs').max(2048)).max(12).optional(),
     previewUrl: urlOrEmpty.nullable().optional(),

@@ -99,6 +99,13 @@ export async function createOrder({ buyerId, items, billingDetails }) {
     if (String(product.sellerId) === String(buyerId)) {
       throw ApiError.badRequest('You cannot purchase your own product');
     }
+    // `null`/missing stock means unlimited (digital goods default). Finite stock
+    // is checked again at checkout and decremented atomically after payment.
+    if (product.stock !== null && product.stock !== undefined && quantity > product.stock) {
+      throw ApiError.badRequest(
+        `Insufficient stock for "${product.title}" (only ${product.stock} left)`,
+      );
+    }
 
     const effectivePrice =
       product.salePrice !== null && product.salePrice !== undefined ? product.salePrice : product.price;
