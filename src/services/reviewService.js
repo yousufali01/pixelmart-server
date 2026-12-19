@@ -283,6 +283,66 @@ export async function listMyReviews(buyerId, query = {}) {
   };
 }
 
+/**
+ * Reviews on the seller's own products (published and admin-hidden), newest
+ * first by default, filterable by product and rating. `meta.ratingCounts` and
+ * `meta.avgRating` describe the published reviews for the current product filter.
+ */
+export async function listSellerReviews(sellerId, query = {}) {
+  const sellerObjId = new mongoose.Types.ObjectId(sellerId);
+  let productIds;
+  if (query.productId) {
+    assertProductObjectId(query.productId);
+    const own = await Product.exists({ _id: query.productId, sellerId: sellerObjId });
+    // Same answer for "not yours" and "does not exist": no leaking other sellers' catalog.
+    if (!own) throw ApiError.notFound('Product not found');
+    productIds = [new mongoose.Types.ObjectId(query.productId)];
+  } else {
+    productIds = await Product.find({ sellerId: sellerObjId }).distinct('_id');
+  }
+
+  const base = { productId: { $in: productIds }, status: { $in: ['published', 'hidden'] } };
+  const filter = query.rating ? { ...base, rating: query.rating } : base;
+  const sort =
+    query.sort === 'highest'
+      ? { rating: -1, createdAt: -1, _id: -1 }
+      : query.sort === 'lowest'
+        ? { rating: 1, createdAt: -1, _id: -1 }
+        : { createdAt: -1, _id: -1 };
+  const pagination = getPagination(query);
+
+  const [docs, total, ratingRows] = await Promise.all([
+    Review.find(filter).sort(sort).skip(pagination.skip).limit(pagination.limit).lean(),
+    Review.countDocuments(filter),
+    Review.aggregate([
+      { $match: { productId: { $in: productIds }, status: 'published' } },
+      { $group: { _id: '$rating', count: { $sum: 1 } } },
+    ]),
+  ]);
+
+  const ratingCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  let ratingSum = 0;
+  let ratingTotal = 0;
+  for (const row of ratingRows) {
+    if (row._id in ratingCounts) {
+      ratingCounts[row._id] = row.count;
+      ratingSum += row._id * row.count;
+      ratingTotal += row.count;
+    }
+  }
+
+  const items = await hydrateReviews(docs, { includeBuyer: true, includeProduct: true });
+  return {
+    items,
+    meta: {
+      ...buildMeta(total, pagination),
+      ratingCounts,
+      avgRating: ratingTotal ? Math.round((ratingSum / ratingTotal) * 100) / 100 : 0,
+      publishedCount: ratingTotal,
+    },
+  };
+}
+
 /** Author updates their own review and recomputes product rating. */
 export async function updateReview({ id, data }) {
   const existing = await getRawReviewById(id);

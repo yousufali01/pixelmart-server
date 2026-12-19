@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const sellerDashboardQuerySchema = z.object({
   days: z.coerce.number().int().min(1).max(365).default(30),
+  months: z.coerce.number().int().min(1).max(36).default(12),
 });
 
 export const adminStatsQuerySchema = z

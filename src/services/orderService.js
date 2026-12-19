@@ -218,32 +218,51 @@ export async function listBuyerOrders(buyerId, query = {}) {
 }
 
 /** Seller orders: only orders with seller's items, projecting strictly that seller's items. */
+/** Orders a seller sees by default: verified (paid) sales, including refunded ones for the record. */
+const SELLER_VISIBLE_STATUSES = ['paid', 'fulfilled', 'partially_refunded', 'refunded'];
+
 export async function listSellerOrders(sellerId, query = {}) {
   const sellerObjId = new mongoose.Types.ObjectId(sellerId);
-  const filter = { 'items.sellerId': sellerObjId };
-  if (query.status) filter.status = query.status;
+  const filter = {
+    'items.sellerId': sellerObjId,
+    // Unpaid checkouts are not sales; a seller only sees them when asking for a status explicitly.
+    status: query.status ? query.status : { $in: SELLER_VISIBLE_STATUSES },
+  };
 
   const pagination = getPagination(query);
   const [orders, total] = await Promise.all([
-    Order.find(filter).sort({ createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
+    Order.find(filter).sort({ paidAt: -1, createdAt: -1, _id: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
     Order.countDocuments(filter),
   ]);
+  const buyers = orders.length
+    ? await User.find({ _id: { $in: [...new Set(orders.map((o) => String(o.buyerId)))] } }, { name: 1 }).lean()
+    : [];
+  const buyerName = new Map(buyers.map((b) => [String(b._id), b.name ?? '']));
 
   const items = orders.map((order) => {
     const clean = sanitizeOrder(order);
     const ownItems = clean.items.filter((i) => i.sellerId === String(sellerId));
-    const sellerGrossCents = ownItems.reduce((sum, i) => sum + Math.round(i.lineTotal * 100), 0);
-    const sellerFeeCents = ownItems.reduce((sum, i) => sum + Math.round(i.platformFee * 100), 0);
-    const sellerNetCents = ownItems.reduce((sum, i) => sum + Math.round(i.sellerShare * 100), 0);
+    const sum = (key) => ownItems.reduce((acc, i) => acc + Math.round(i[key] * 100), 0);
+    const grossCents = sum('lineTotal');
+    const feeCents = sum('platformFee');
+    const netCents = sum('sellerShare');
+    // Refunds reduce gross, the 10% fee and the 90% share proportionally (same rule as the dashboard).
+    const keptShare =
+      order.status === 'refunded' ? 0 : order.total > 0 ? Math.max(0, 1 - (order.refundedAmount || 0) / order.total) : 1;
     return {
       id: clean.id,
       orderNumber: clean.orderNumber,
       buyerId: clean.buyerId,
+      buyer: { name: buyerName.get(clean.buyerId) ?? '' },
       status: clean.status,
       items: ownItems,
-      sellerGross: sellerGrossCents / 100,
-      platformFee: sellerFeeCents / 100,
-      sellerNet: sellerNetCents / 100,
+      sellerGross: grossCents / 100,
+      platformFee: feeCents / 100,
+      sellerNet: netCents / 100,
+      refundedShare: Math.round(grossCents * (1 - keptShare)) / 100,
+      netGross: Math.round(grossCents * keptShare) / 100,
+      netPlatformFee: Math.round(feeCents * keptShare) / 100,
+      netSellerEarnings: Math.round(netCents * keptShare) / 100,
       paidAt: clean.paidAt,
       createdAt: clean.createdAt,
     };

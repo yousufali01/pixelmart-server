@@ -152,9 +152,12 @@ export async function getBuyerDashboard(buyerId) {
  * Seller Dashboard — live MongoDB aggregation for 90% net earnings, sales trend,
  * top products, product status breakdown, review summary, and store profile.
  */
-export async function getSellerDashboard(sellerId, { days = 30 } = {}) {
+export async function getSellerDashboard(sellerId, { days = 30, months = 12 } = {}) {
   const sellerObjId = new mongoose.Types.ObjectId(sellerId);
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const now = new Date();
+  // First day (UTC) of the oldest month in the history window.
+  const monthsStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1), 1));
 
   const [orderAgg, productAgg, sellerUser] = await Promise.all([
     Order.aggregate([
@@ -200,20 +203,36 @@ export async function getSellerDashboard(sellerId, { days = 30 } = {}) {
             },
             { $sort: { _id: 1 } },
           ],
+          monthly: [
+            { $match: { $expr: { $gte: [{ $ifNull: ['$paidAt', '$createdAt'] }, monthsStart] } } },
+            {
+              $group: {
+                _id: { $dateToString: { format: '%Y-%m', date: { $ifNull: ['$paidAt', '$createdAt'] } } },
+                orderIds: { $addToSet: '$_id' },
+                unitsSold: { $sum: '$items.quantity' },
+                gross: { $sum: '$items.lineTotal' },
+                platformFee: { $sum: '$items.platformFee' },
+                netEarnings: { $sum: '$items.sellerShare' },
+              },
+            },
+          ],
+          // Best sellers: most units first, then earnings.
           topProducts: [
             {
               $group: {
                 _id: '$items.productId',
                 title: { $first: '$items.title' },
                 slug: { $first: '$items.slug' },
+                thumbnailUrl: { $first: '$items.thumbnailUrl' },
                 gross: { $sum: '$items.lineTotal' },
                 netEarnings: { $sum: '$items.sellerShare' },
                 unitsSold: { $sum: '$items.quantity' },
               },
             },
-            { $sort: { netEarnings: -1, unitsSold: -1 } },
+            { $sort: { unitsSold: -1, netEarnings: -1 } },
             { $limit: 5 },
           ],
+          verifiedSales: [{ $count: 'count' }],
         },
       },
     ]),
@@ -247,7 +266,29 @@ export async function getSellerDashboard(sellerId, { days = 30 } = {}) {
       ])
     : [];
 
-  const facet = orderAgg[0] || { totals: [], salesTrend: [], topProducts: [] };
+  const facet = orderAgg[0] || { totals: [], salesTrend: [], topProducts: [], monthly: [], verifiedSales: [] };
+
+  // Zero-filled month series, oldest first.
+  const monthlyMap = new Map((facet.monthly || []).map((m) => [m._id, m]));
+  const monthlyHistory = [];
+  for (let i = 0; i < months; i += 1) {
+    const d = new Date(Date.UTC(monthsStart.getUTCFullYear(), monthsStart.getUTCMonth() + i, 1));
+    const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    const m = monthlyMap.get(key);
+    monthlyHistory.push({
+      month: key,
+      orders: m ? m.orderIds.length : 0,
+      unitsSold: m?.unitsSold ?? 0,
+      gross: roundMoney(m?.gross ?? 0),
+      platformFee: roundMoney(m?.platformFee ?? 0),
+      netEarnings: roundMoney(m?.netEarnings ?? 0),
+    });
+  }
+
+  const topProductDocs = facet.topProducts.length
+    ? await Product.find({ _id: { $in: facet.topProducts.map((p) => p._id) } }, { rating: 1, thumbnailUrl: 1, status: 1 }).lean()
+    : [];
+  const topProductMeta = new Map(topProductDocs.map((p) => [String(p._id), p]));
   const totals = facet.totals[0] || { gross: 0, platformFee: 0, netEarnings: 0, unitsSold: 0, orderIds: [] };
 
   const productsByStatus = { draft: 0, pending_review: 0, approved: 0, rejected: 0, archived: 0 };
@@ -259,10 +300,14 @@ export async function getSellerDashboard(sellerId, { days = 30 } = {}) {
     totalProducts += row.count;
   }
 
-  const parsedProfile =
-    typeof sellerUser?.sellerProfile === 'string'
-      ? JSON.parse(sellerUser.sellerProfile)
-      : sellerUser?.sellerProfile ?? null;
+  let parsedProfile = sellerUser?.sellerProfile ?? null;
+  if (typeof parsedProfile === 'string') {
+    try {
+      parsedProfile = JSON.parse(parsedProfile);
+    } catch {
+      parsedProfile = null;
+    }
+  }
 
   return {
     revenue: {
@@ -278,14 +323,23 @@ export async function getSellerDashboard(sellerId, { days = 30 } = {}) {
       netEarnings: roundMoney(d.netEarnings),
       unitsSold: d.unitsSold,
     })),
-    topProducts: facet.topProducts.map((p) => ({
-      productId: String(p._id),
-      title: p.title,
-      slug: p.slug,
-      gross: roundMoney(p.gross),
-      netEarnings: roundMoney(p.netEarnings),
-      unitsSold: p.unitsSold,
-    })),
+    // Sold order items from paid / partially refunded orders (fully refunded excluded).
+    verifiedSales: facet.verifiedSales?.[0]?.count ?? 0,
+    monthlyHistory,
+    topProducts: facet.topProducts.map((p) => {
+      const meta = topProductMeta.get(String(p._id));
+      return {
+        productId: String(p._id),
+        title: p.title,
+        slug: p.slug,
+        thumbnailUrl: meta?.thumbnailUrl || p.thumbnailUrl || '',
+        status: meta?.status ?? null,
+        rating: { avg: meta?.rating?.avg ?? 0, count: meta?.rating?.count ?? 0 },
+        gross: roundMoney(p.gross),
+        netEarnings: roundMoney(p.netEarnings),
+        unitsSold: p.unitsSold,
+      };
+    }),
     products: {
       total: totalProducts,
       totalViews,

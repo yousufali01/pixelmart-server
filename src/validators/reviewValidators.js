@@ -45,3 +45,27 @@ export const adminReviewsQuerySchema = z.object({
   productId: z.string().trim().max(64).optional(),
   ...paginationFields,
 });
+
+export const sellerReviewsQuerySchema = z.object({
+  productId: z.string().trim().max(64).optional(),
+  rating: z.coerce.number().int().min(1).max(5).optional(),
+  sort: z.enum(['newest', 'highest', 'lowest']).default('newest'),
+  page: z.coerce.number().int().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(50).optional(),
+});
+
+// http(s) only: profile URLs are rendered as links/images by the client.
+const httpUrlOrEmpty = z.union([z.url({ protocol: /^https?$/, message: 'Must be a valid http(s) URL' }).max(2048), z.literal('')]);
+
+export const sellerProfileUpdateSchema = z
+  .object({
+    shopName: z.string().trim().min(3, 'Shop name must be at least 3 characters').max(80).optional(),
+    bio: z.string().trim().min(20, 'Bio must be at least 20 characters').max(2000).optional(),
+    logoUrl: httpUrlOrEmpty.optional(),
+    bannerUrl: httpUrlOrEmpty.optional(),
+    website: httpUrlOrEmpty.optional(),
+    links: z.array(z.url({ protocol: /^https?$/, message: 'Links must be valid http(s) URLs' }).max(2048)).max(10).optional(),
+    payoutEmail: z.union([z.email('Payout email must be a valid email'), z.literal('')]).optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, { message: 'Provide at least one field to update' });
