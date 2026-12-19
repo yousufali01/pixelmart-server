@@ -1,154 +1,320 @@
+![PixelMart backend architecture](docs/assets/architecture.svg)
+
 # PixelMart Server
 
-Multi-vendor digital product marketplace REST API built with **Express 5 (ESM)**, **MongoDB / Mongoose**, **Better Auth**, **JWT + RBAC**, **Stripe Checkout & Webhooks**, **Private R2/S3 Storage**, and **AI Asset Recommendations**.
+![Node](https://img.shields.io/badge/Node-%3E%3D20-339933?logo=nodedotjs&logoColor=white)
+![Express](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-driver%207-47A248?logo=mongodb&logoColor=white)
+![Mongoose](https://img.shields.io/badge/Mongoose-9-880000?logo=mongoose&logoColor=white)
+![Better Auth](https://img.shields.io/badge/Better%20Auth-1.7-7057FF)
+![JWT](https://img.shields.io/badge/JWT-jsonwebtoken%209-000000?logo=jsonwebtokens&logoColor=white)
+![Stripe](https://img.shields.io/badge/Stripe-23-635BFF?logo=stripe&logoColor=white)
+![Zod](https://img.shields.io/badge/Zod-4-3E67B1?logo=zod&logoColor=white)
+![Vitest](https://img.shields.io/badge/Vitest-5-6E9F18?logo=vitest&logoColor=white)
 
----
+PixelMart is a multi-vendor marketplace where creators sell digital products (templates, UI kits, source code, graphics, e-books) and buyers purchase and download them securely. This repository is its REST API: a layered Express 5 application (routes → validators → controllers → services → models) backed by MongoDB, with Better Auth for identity, Stripe for payments and private object storage for product files.
 
-## Purpose
-
-PixelMart is a multi-vendor marketplace where independent creators publish and sell digital products (templates, UI kits, source code, graphics, e-books) and buyers discover, purchase and securely download them. This repository is its API.
-
-- **Live site:** https://pixelmartclient.vercel.app
-- **Live API:** https://pixelmartserver-three.vercel.app
-- **Client repository:** https://github.com/yousufali01/pixelmart-client
-
-## Key Features
-
-- Three roles (buyer, seller, admin) with server-side role and ownership checks
-- Email/password and Google sign-in through Better Auth with the MongoDB adapter
-- Product search, filters, sorting and pagination in MongoDB
-- Seller applications, product moderation and private file storage with signed downloads
-- Stripe Checkout verified by signed webhooks; 10% platform commission
-- Verified-purchase reviews and admin moderation
-- Buyer, seller and admin dashboards built with aggregation pipelines
-- AI product recommendations over approved products only
-
-## npm Packages
-
-| Package | Used for |
+| | |
 |---|---|
-| `express`, `cors`, `helmet`, `express-rate-limit` | HTTP API and protection |
-| `better-auth`, `mongodb`, `jsonwebtoken` | Authentication and tokens |
-| `mongoose` | MongoDB models and queries |
-| `zod` | Input validation |
-| `stripe` | Payments and webhooks |
-| `aws4fetch`, `multer` | Private R2/S3 storage and uploads |
-| `pino`, `pino-http` | Logging |
-| `dotenv` | Environment variables |
-| `@vercel/config` | Deployment |
-| `vitest`, `supertest`, `mongodb-memory-server`, `nodemon` | Development and tests |
+| Live frontend | https://pixelmartclient.vercel.app |
+| Live API | https://pixelmartserver-three.vercel.app |
+| Server repository | https://github.com/yousufali01/pixelmart-server |
+| Client repository | https://github.com/yousufali01/pixelmart-client |
 
-## How Better Auth is verified by Express
+**Contents:** [Features](#features) · [Architecture](#architecture) · [Getting started](#getting-started) · [Environment](#environment-variables) · [API](#api-reference) · [Auth](#authentication) · [Database](#mongodb) · [Payments](#stripe-payments) · [Security](#errors-and-security) · [Deployment](#deployment)
 
-Express accepts an access JWT issued after Better Auth checked the password, a Better Auth session token, or the Better Auth session cookie. It verifies the credential on the server, then reads the user's current role and status from MongoDB. A role sent by the client, or carried inside the token, is never trusted. Details: [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md).
+## Features
 
----
+- **REST API** on Express 5 (ES modules) with a uniform JSON envelope
+- **Authentication:** email/password and Google OAuth through Better Auth; access JWTs for the API
+- **Authorization:** `buyer`, `seller` and `admin` roles plus resource ownership checks
+- **Catalog:** categories, seller product submission, admin moderation, search, filters, sorting and pagination
+- **Orders:** server-priced orders with a 10% platform commission per line
+- **Payments:** Stripe Checkout, signature-verified idempotent webhooks, refunds
+- **Inventory:** optional per-product `stock` (`null` means unlimited), checked at order and checkout and decremented in the payment transaction
+- **Downloads:** private files served through short-lived signed links
+- **Reviews:** verified purchasers only, with admin moderation
+- **Dashboards:** buyer, seller and admin statistics built with aggregation pipelines
+- **Recommendations:** AI-assisted search over approved products, with a keyword fallback
 
-## Tech Stack
+> **Cart:** there is no server-side cart. The client keeps the cart and sends its items to `POST /api/v1/orders`, where prices and stock are read from the database.
 
-- **Runtime:** Node.js >= 20 (`"type": "module"`)
-- **Framework:** Express 5 (`src/app.js` / `src/server.js` / `api/index.js` for Vercel)
-- **Database:** MongoDB + Mongoose (`src/db/indexes.js` for 28 managed indexes)
-- **Auth & RBAC:** Better Auth (`/api/auth/*`) + HS256 Access JWT (`/api/v1/*`) + `buyer` / `seller` / `admin` guards
-- **Payments:** Stripe Checkout Sessions + raw-body signature-verified webhooks + idempotency + refunds (90% seller / 10% platform)
-- **Storage & Delivery:** Cloudflare R2 / S3-compatible private uploads (`aws4fetch`) with local private-disk fallback + short-lived signed download JWTs
-- **Validation & Security:** Zod schemas, Helmet, CORS allowlist, per-route rate limiting, Pino structured logging
-- **Testing:** Vitest + Supertest + `mongodb-memory-server` (replica set)
+## Architecture
 
----
+```mermaid
+flowchart LR
+  C[Next.js client] --> M[Helmet · CORS · logging · rate limit]
+  M --> A["/api/auth/* (Better Auth)"]
+  M --> R["/api/v1 routes"]
+  R --> G[Guards + Zod validation]
+  G --> K[Controllers] --> S[Services] --> D[(MongoDB)]
+  A --> D
+  S --> P[Stripe]
+  P -- webhook --> R
+  S --> F[(R2 / S3)]
+  S --> I[AI provider]
+```
 
-## Quick Start
+```text
+api/index.js        Vercel serverless entry
+src/
+  server.js         Local/long-running entry and graceful shutdown
+  app.js            Express app, global middleware, serverless handler
+  config/           Environment validation, database, Stripe
+  auth/             Better Auth setup, JWT, role and ownership guards
+  routes/           Health and /api/v1 routers
+  validators/       Zod request schemas
+  controllers/      HTTP layer
+  services/         Business logic
+  models/           Mongoose schemas
+  middlewares/      Errors, 404, rate limits, logging, uploads
+  db/               Index, statistics and image maintenance scripts
+  seeds/            Demo data
+  utils/            Errors, responses, pagination, logger, transactions
+tests/              Vitest + Supertest integration tests
+docs/               Authentication and index notes, README assets
+```
 
-### 1. Install dependencies
+## Getting started
+
+Requirements: Node.js 20+, a MongoDB database (a replica set or Atlas, so transactions work) and, for payments, a Stripe **test** account.
+
 ```bash
+git clone https://github.com/yousufali01/pixelmart-server.git
+cd pixelmart-server
 npm install
+cp .env.example .env      # then fill in the values
+npm run db:indexes        # create MongoDB indexes
+npm run seed              # optional demo data (use a development database)
+npm run dev               # http://localhost:4000 by default
 ```
 
-### 2. Configure environment
+Forward Stripe events to your machine with the Stripe CLI, and put the signing secret it prints in `STRIPE_WEBHOOK_SECRET`:
+
 ```bash
-cp .env.example .env
-```
-Fill in `.env` (generate secrets with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`).
-See `.env.example` for all supported variables:
-- **Core:** `NODE_ENV`, `PORT`, `LOG_LEVEL`, `CLIENT_ORIGIN`
-- **MongoDB:** `MONGO_URI`, `MONGODB_DB_NAME`
-- **Auth:** `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `JWT_ACCESS_SECRET`, `JWT_ACCESS_TTL`, `JWT_DOWNLOAD_SECRET`, `JWT_DOWNLOAD_TTL`, `API_PUBLIC_URL` (optional; origin used for absolute download links)
-- **Google OAuth:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (optional; `BETTER_AUTH_URL` must be the browser-facing frontend origin that proxies `/api/auth/*`)
-- **Rate Limits:** `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX`, `CHECKOUT_RATE_LIMIT_MAX`, `AI_RATE_LIMIT_MAX`
-- **Private Storage:** `STORAGE_PROVIDER` (`local` or `s3`), `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE`, `LOCAL_UPLOAD_DIR`, `STORAGE_MAX_UPLOAD_MB`, `STORAGE_PRESIGN_TTL_SECONDS`, `STORAGE_MAX_IMAGE_MB`, `S3_MEDIA_BUCKET`, `S3_MEDIA_PUBLIC_URL`
-  - **Production:** set `STORAGE_PROVIDER=s3` with all `S3_*` values (Cloudflare R2: `S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`, `S3_REGION=auto`). Without them, uploads and downloads return `503` on Vercel / `NODE_ENV=production`; local disk is never used there.
-  - **Upload flow:** `POST /api/v1/seller/uploads/presign` → `PUT` the file to `uploadUrl` with the returned `headers` → `POST /api/v1/seller/uploads/confirm { storageKey }` → attach the returned file object in `files[]` on the product. Multipart `POST /api/v1/seller/uploads` is for local development and small files (Vercel limits request bodies to ~4.5 MB).
-  - **Product images:** presign with `purpose: "thumbnail"` or `"preview"` (png, jpg, webp, avif, gif; real image MIME required; `STORAGE_MAX_IMAGE_MB`). They go to the public `S3_MEDIA_BUCKET` and `confirm` returns a `url` (under `S3_MEDIA_PUBLIC_URL`) for `thumbnailUrl` / `galleryUrls`. Digital files (`purpose: "file"`, the default) stay private.
-  - **Submission rules:** products are created as `pending_review` (or `draft`) and need at least one digital file unless saved as a draft; only an admin who is not the seller can approve; editing an approved product sends it back to `pending_review`.
-  - **R2 bucket CORS:** allow `PUT` with the `Content-Type` header from the client origin(s) on both buckets so browsers can upload directly.
-- **Stripe:** `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`
-- **AI Recommendations:** `AI_PROVIDER` (`keyword` | `gemini` | `llm` | `embedding`), `AI_API_KEY` (or `GEMINI_API_KEY`), `AI_API_BASE_URL`, `AI_MODEL`, `AI_EMBEDDING_MODEL`, `AI_TIMEOUT_MS`, `AI_CACHE_TTL_MS`, `AI_RATE_LIMIT_MAX`
-  - For Gemini: `AI_PROVIDER=gemini` plus a Gemini API key from Google AI Studio in `AI_API_KEY`; base URL and model have defaults (`gemini-2.5-flash`).
-  - `GET /api/v1/recommendations/ai?query=…&limit=…` (query 2–300 chars, limit 1–20). The model only sees approved products under short keys (`p1…`), its picks are mapped back and re-checked, and it may return none. Response `data`: `{ strategy, aiUsed, fallbackUsed, query, summary, items[] }`; each item is a public product plus `reason`.
-  - Any provider failure (timeout, HTTP error, invalid output) returns keyword results with `fallbackUsed: true` and no provider details. Keys are read only on the server and never logged or returned.
-
-### 3. Create indexes & seed demo data
-```bash
-npm run db:indexes  # safe to repeat; preview with npm run db:indexes:check
-npm run seed        # or: npm run seed:reset
-```
-Production index setup, the index list and how statistics are aggregated: see [docs/DATABASE_INDEXES.md](docs/DATABASE_INDEXES.md).
-How Express verifies Better Auth sessions/JWTs, roles, ownership and blocked accounts: see [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md).
-Demo accounts (password `Demo@1234`):
-- Admin: `admin@pixelmart.dev`
-- Sellers: `seller@pixelmart.dev`, `seller2@pixelmart.dev`
-- Buyer: `buyer@pixelmart.dev`
-
-### 4. Run the server
-```bash
-npm run dev         # development with nodemon
-npm start           # production
+stripe listen --forward-to localhost:4000/api/v1/payments/webhook
 ```
 
-### 5. Local Stripe webhook forwarding
-```bash
-stripe listen --forward-to http://localhost:4000/api/v1/payments/webhook
+| Script | Purpose |
+|---|---|
+| `npm run dev` / `npm start` | Run with reload / run |
+| `npm test` | Test suite (in-memory MongoDB) |
+| `npm run db:indexes` / `db:indexes:check` | Apply indexes / dry run |
+| `npm run db:sync-stats` | Rebuild sales counters from paid orders |
+| `npm run db:product-covers` | Dry run of the product image update (`-- --apply` to write) |
+| `npm run seed` / `seed:reset` | Load demo data / **wipe and reload** |
+
+## Environment variables
+
+Names only; see [`.env.example`](.env.example). Never commit real values.
+
+| Group | Variables |
+|---|---|
+| Required | `MONGO_URI`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `JWT_ACCESS_SECRET`, `JWT_ACCESS_TTL`, `JWT_DOWNLOAD_SECRET`, `CLIENT_ORIGIN` |
+| Server | `NODE_ENV`, `PORT`, `LOG_LEVEL`, `MONGODB_DB_NAME`, `API_PUBLIC_URL`, `JWT_DOWNLOAD_TTL` |
+| Rate limits | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX`, `CHECKOUT_RATE_LIMIT_MAX`, `AI_RATE_LIMIT_MAX` |
+| Storage | `STORAGE_PROVIDER`, `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE`, `S3_MEDIA_BUCKET`, `S3_MEDIA_PUBLIC_URL`, `LOCAL_UPLOAD_DIR`, `STORAGE_MAX_UPLOAD_MB`, `STORAGE_MAX_IMAGE_MB`, `STORAGE_PRESIGN_TTL_SECONDS` |
+| Stripe | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL` |
+| Google OAuth | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` |
+| AI (optional) | `AI_PROVIDER`, `AI_API_KEY`, `GEMINI_API_KEY`, `AI_API_BASE_URL`, `AI_MODEL`, `AI_EMBEDDING_MODEL`, `AI_TIMEOUT_MS`, `AI_CACHE_TTL_MS` |
+| Admin seed | `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME` |
+
+## API reference
+
+Base path `/api/v1`. Send `Authorization: Bearer <accessToken>` on protected routes. **Auth** column: Public, User (any signed-in active account), Buyer, Seller (sellers and admins), Admin, Owner.
+
+### System and authentication
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/` , `/health` (no `/api/v1` prefix) | Public | Service info, health |
+| ALL | `/api/auth/*` (no `/api/v1` prefix) | Public | Better Auth (email, Google, session, sign-out) |
+| POST | `/auth/register`, `/auth/login` | Public | Create account / sign in, returns JWT |
+| POST | `/auth/refresh`, `/auth/logout` | Session | Renew token / end session |
+| GET, PATCH | `/auth/me` | User | Profile (`name`, `image`, `phone`, `bio`) |
+
+### Catalog and creators
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/categories` | Public | Categories with product counts |
+| GET | `/products` | Public | `q, category, minPrice, maxPrice, minRating, fileType, seller, sort, page, limit` |
+| GET | `/products/featured`, `/products/trending` | Public | Home page lists |
+| GET | `/products/:slug`, `/products/:id/preview` | Public | Detail, preview |
+| GET | `/creators`, `/creators/:id` | Public | Sellers and public profile |
+
+`sort`: `newest`, `price-asc` / `price-low`, `price-desc` / `price-high`, `popular`, `best-selling`, `rating`, `featured`.
+
+### Seller applications and seller tools
+
+| Method | Path | Auth |
+|---|---|---|
+| POST | `/seller-applications` | Buyer |
+| GET | `/seller-applications/me` | User |
+| GET | `/seller-applications`, `/seller-applications/:id` | Admin (or applicant for `:id`) |
+| POST | `/seller-applications/:id/approve`, `/:id/reject` | Admin |
+| GET, POST | `/seller/products` | Seller |
+| GET, PATCH, DELETE | `/seller/products/:id` | Owner |
+| POST | `/seller/products/:id/submit` | Owner |
+| POST | `/seller/uploads`, `/seller/uploads/presign`, `/seller/uploads/confirm` | Seller |
+| GET | `/seller/orders`, `/seller/reviews`, `/seller/profile` | Seller |
+| PATCH | `/seller/orders/:orderId/items/:itemId`, `/seller/profile` | Seller |
+
+### Orders, payments and downloads
+
+| Method | Path | Auth |
+|---|---|---|
+| POST, GET | `/orders` | User |
+| GET | `/orders/:id` | Owner |
+| POST | `/payments/checkout` | User |
+| GET | `/payments/session/:sessionId` | User |
+| GET | `/payments/:id` | Owner |
+| POST | `/payments/webhook` | Stripe signature |
+| GET | `/downloads` | User |
+| POST | `/downloads/:orderId/:itemId` | Buyer of that order |
+| GET | `/download/:token` (no `/api/v1` prefix) | Signed token |
+
+### Reviews, dashboards and recommendations
+
+| Method | Path | Auth |
+|---|---|---|
+| GET | `/reviews/recent`, `/products/:id/reviews` | Public |
+| POST | `/products/:id/reviews` | Verified purchaser |
+| GET | `/reviews/mine` | User |
+| PATCH, DELETE | `/reviews/:id` | Author (delete: author or admin) |
+| POST | `/reviews/:id/reply` | Seller of the product, Admin |
+| GET | `/dashboard/buyer`, `/dashboard/seller`, `/dashboard/admin` | User / Seller / Admin |
+| GET | `/recommendations/ai?query=`, `/recommendations/related/:productId` | Public |
+| GET | `/recommendations/for-you` | User |
+
+### Administration (all Admin, prefix `/admin`)
+
+| Method | Path |
+|---|---|
+| GET | `/users`, `/users/:id`, `/products`, `/products/:id`, `/orders`, `/orders/:id`, `/payments`, `/payments/:id`, `/commission`, `/reviews`, `/stats` |
+| POST | `/categories`, `/products/:id/approve`, `/products/:id/reject`, `/products/:id/archive`, `/payments/:id/refund`, `/reviews/:id/hide` |
+| PATCH | `/users/:id`, `/categories/:id`, `/products/:id/feature` |
+| DELETE | `/categories/:id`, `/products/:id`, `/reviews/:id` |
+
+### Examples
+
+Captured from a local run against seed data with a stubbed Stripe client; long values are shortened.
+
+**Sign in**
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{ "email": "you@example.com", "password": "<your password>" }
 ```
-Copy the printed `whsec_...` signing secret into `STRIPE_WEBHOOK_SECRET` in `.env`.
 
-Use **test-mode** keys (`sk_test_...`) locally. In the Stripe Dashboard, the webhook endpoint must send these events:
-`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`,
-`checkout.session.expired`, `payment_intent.payment_failed`, `charge.refunded`.
-
-- Each event id is processed once (`stripe_events` collection); an order is paid only by a verified event whose amount and currency match it.
-- One open Checkout Session per order: repeating checkout returns the open session; expired sessions are replaced.
-- Money that cannot be applied (order already paid by another session, cancelled/refunded, or missing) is flagged `needsReview`; duplicates for an already-paid order are refunded automatically.
-- Refunds (full or partial) are locked per payment and use Stripe idempotency keys. Dashboards report gross sales, refunds, and the 10% commission / 90% seller earnings net of refunds.
-- After pulling this change run `npm run db:indexes` (new unique index: one open payment per order).
-
-### 6. Run tests
-```bash
-npm test
+```json
+{ "success": true, "data": { "accessToken": "<token>", "user": { "id": "6b26…6317", "name": "Demo Buyer", "role": "buyer", "status": "active" } } }
 ```
 
----
+**Search products**
 
-## API Overview
+```http
+GET /api/v1/products?q=icon&sort=price-asc&page=1&limit=1
+```
 
-- **System:** `GET /`, `GET /health`
-- **Better Auth:** `/api/auth/*` (`sign-up/email`, `sign-in/email`, `sign-out`, `get-session`)
-- **Auth Wrapper (`/api/v1/auth`):** `POST /register`, `POST /login`, `POST /logout`, `POST /refresh`, `GET /me`, `PATCH /me`
-- **Seller Applications (`/api/v1/seller-applications`):** `POST /`, `GET /me`, `GET /`, `GET /:id`, `POST /:id/approve`, `POST /:id/reject`
-- **Categories:** `GET /api/v1/categories`, Admin `POST|PATCH|DELETE /api/v1/admin/categories`
-- **Public Products (`/api/v1/products`):** `GET /`, `GET /featured` (tops up to `limit`), `GET /trending`, `GET /:id/preview`, `GET /:id/reviews`, `POST /:id/reviews`, `GET /:slug`
-- **Creators:** `GET /api/v1/creators`, `GET /api/v1/creators/:id` (public seller profile; their products: `GET /api/v1/products?seller=<id>`)
-- **Seller Catalog & Uploads:** `/api/v1/seller/products/*`, `POST /api/v1/seller/uploads`, `POST /api/v1/seller/uploads/presign`
-- **Orders & Seller Fulfillment:** `/api/v1/orders/*`, `/api/v1/seller/orders/*`
-- **Payments & Webhooks:** `POST /api/v1/payments/checkout`, `POST /api/v1/payments/webhook`, `GET /api/v1/payments/:id`, `POST /api/v1/admin/payments/:id/refund`
-- **Downloads:** `GET /api/v1/downloads`, `POST /api/v1/downloads/:orderId/:itemId`, `GET /download/:token`
-- **Reviews:** `GET /api/v1/reviews/mine`, `PATCH|DELETE /api/v1/reviews/:id`, `POST /api/v1/reviews/:id/reply`, Admin `GET /api/v1/admin/reviews`, `POST /api/v1/admin/reviews/:id/hide`
-- **Dashboards & Stats:** `GET /api/v1/dashboard/buyer`, `GET /api/v1/dashboard/seller`, `GET /api/v1/dashboard/admin`, `GET /api/v1/admin/stats`
-- **Recommendations:** `GET /api/v1/recommendations/ai`, `GET /api/v1/recommendations/related/:productId`, `GET /api/v1/recommendations/for-you`
+```json
+{
+  "success": true,
+  "data": [{ "title": "Fluent Line Icons 2000", "slug": "fluent-line-icons-2000", "category": "3d-icons", "price": 28, "salePrice": null, "inStock": true }],
+  "meta": { "currentPage": 1, "pageSize": 1, "totalResults": 3, "totalPages": 3, "hasNextPage": true }
+}
+```
 
----
+**Create an order, then start checkout**
 
-## Vercel Deployment
+```http
+POST /api/v1/orders
+Authorization: Bearer <token>
 
-- Entrypoint: `api/index.js` + `vercel.json` (rewrites `/(.*)` → `/api`).
-- Ensure all required environment variables from `.env.example` are configured in Vercel Project Settings, and allow Vercel's IP access (`0.0.0.0/0`) in MongoDB Atlas Network Access.
-- **Google OAuth:** `BETTER_AUTH_URL` on the server must be the browser-facing frontend origin (for example `https://pixelmartclient.vercel.app`), because the Next.js client proxies `/api/auth/*` to this server on that origin. The Google Cloud Console Authorized redirect URI must be `${BETTER_AUTH_URL}/api/auth/callback/google` (production: `https://pixelmartclient.vercel.app/api/auth/callback/google`; local: `http://localhost:3000/api/auth/callback/google`).
+{ "items": [{ "productId": "<productId>", "quantity": 1 }] }
+```
+
+```json
+{ "success": true, "data": { "orderNumber": "PM-20261219-AFFC68", "status": "pending", "subtotal": 28, "platformFee": 2.8, "sellerNet": 25.2, "total": 28 } }
+```
+
+```http
+POST /api/v1/payments/checkout
+Authorization: Bearer <token>
+
+{ "orderId": "<orderId>" }
+```
+
+```json
+{ "success": true, "data": { "paymentId": "6b26…36cd", "sessionId": "cs_test_example", "url": "https://checkout.stripe.com/c/pay/cs_test_example", "reused": false } }
+```
+
+**Errors**
+
+```json
+{ "success": false, "message": "Validation failed", "errors": [{ "path": "name", "message": "Name must be at least 2 characters" }] }
+```
+
+```json
+{ "success": false, "message": "This action requires role: admin" }
+```
+
+## Authentication
+
+1. Better Auth verifies the password or Google sign-in and creates a session in MongoDB.
+2. `/auth/register`, `/auth/login` and `/auth/refresh` return a short-lived HS256 access JWT.
+3. Guards accept that JWT, a Better Auth session token or the session cookie, then read the user's **current** role and status from the database. Roles sent by the client are ignored.
+4. Missing or invalid credentials give 401; suspended accounts and wrong roles give 403.
+
+New accounts are always buyers. A seller role is granted when an admin approves an application. Passwords need at least 6 characters with an uppercase and a lowercase letter.
+
+**Google OAuth:** set both Google variables. `BETTER_AUTH_URL` is the browser-facing frontend origin (the client proxies `/api/auth/*`), and the authorised redirect URI is `${BETTER_AUTH_URL}/api/auth/callback/google`. Details: [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md).
+
+## MongoDB
+
+`MONGO_URI` is validated at startup; `MONGODB_DB_NAME`, when set, overrides the database in the URI for both Mongoose and Better Auth. Collections include `users`, `products`, `categories`, `orders`, `payments`, `reviews`, `sellerApplications`, `stripe_events` and `moderation_logs`, plus Better Auth's session and account collections.
+
+Automatic index creation is off. Run `npm run db:indexes` after setting up or upgrading a database; see [docs/DATABASE_INDEXES.md](docs/DATABASE_INDEXES.md).
+
+## Stripe payments
+
+```mermaid
+sequenceDiagram
+  participant B as Buyer
+  participant API
+  participant S as Stripe
+  B->>API: POST /orders
+  B->>API: POST /payments/checkout
+  API->>S: Create Checkout Session (server-side prices)
+  API-->>B: Checkout URL
+  B->>S: Pay
+  S->>API: Signed webhook
+  API->>API: Verify, de-duplicate, mark paid, reduce stock
+  B->>API: POST /downloads/:orderId/:itemId
+```
+
+The webhook reads the raw request body to verify Stripe's signature and records event IDs so replays are ignored. Handled events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `payment_intent.payment_failed` and `charge.refunded`. Admins cannot mark an order as paid by hand. If stock runs out between checkout and payment, the order is flagged and refunded automatically.
+
+## Errors and security
+
+One error handler returns `{ success: false, message, errors? }`: 400 validation, 401 unauthenticated, 403 forbidden, 404 not found, 409 conflict, 413 too large, 429 rate limited, 500 generic. Stack traces are logged, never returned.
+
+- Helmet headers and a CORS allowlist (`CLIENT_ORIGIN`)
+- Rate limits on the API, login/registration, checkout and AI routes
+- Zod validation and role-escalation protection (`role` and `status` cannot be set by clients)
+- Ownership checks on orders, payments, products and reviews
+- Private product files with expiring download tokens
+- Configuration validated at startup; secrets come only from the environment
+
+## Deployment
+
+The project runs on Vercel: [`vercel.json`](vercel.json) rewrites every request to [`api/index.js`](api/index.js).
+
+1. Add the environment variables in the Vercel project settings.
+2. Use `STORAGE_PROVIDER=s3` with R2 or S3. Serverless disks are not persistent.
+3. Allow the deployment to reach MongoDB Atlas, keeping network access as narrow as your plan permits.
+4. Run `npm run db:indexes` against the production database.
+5. Add a Stripe webhook pointing to `<API origin>/api/v1/payments/webhook`.
+6. Check `GET /health` returns 200.
