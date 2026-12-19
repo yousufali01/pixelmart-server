@@ -17,5 +17,17 @@ export function getPagination(query = {}, { defaultLimit = 20, maxLimit = 50 } =
 }
 
 export function buildMeta(total, { page, limit }) {
-  return { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) };
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  return {
+    page,
+    limit,
+    total,
+    totalPages,
+    // Descriptive aliases (assignment naming); same values as page / limit / total.
+    currentPage: page,
+    pageSize: limit,
+    totalResults: total,
+    hasNextPage: page < totalPages,
+    hasPrevPage: page > 1,
+  };
 }

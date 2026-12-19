@@ -21,6 +21,9 @@ let seller1;
 let seller2;
 let admin;
 
+// Catalog prices sort/filter on what checkout charges: salePrice when set, else price.
+const effectivePrice = (p) => p.salePrice ?? p.price;
+
 const bearer = (token) => ({ Authorization: `Bearer ${token}` });
 
 async function loginAs(email, password = DEMO_PASSWORD) {
@@ -460,7 +463,7 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
 
     const priceRes = await request(app).get('/api/v1/products?min=40&max=80');
     expect(priceRes.status).toBe(200);
-    expect(priceRes.body.data.every((p) => p.price >= 40 && p.price <= 80)).toBe(true);
+    expect(priceRes.body.data.every((p) => effectivePrice(p) >= 40 && effectivePrice(p) <= 80)).toBe(true);
 
     const ratingRes = await request(app).get('/api/v1/products?minRating=4.5');
     expect(ratingRes.status).toBe(200);
@@ -480,12 +483,12 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
   it('supports sorting (price-asc, price-desc, popular) and featured/trending endpoints', async () => {
     const asc = await request(app).get('/api/v1/products?sort=price-asc');
     expect(asc.status).toBe(200);
-    const ascPrices = asc.body.data.map((p) => p.price);
+    const ascPrices = asc.body.data.map(effectivePrice);
     expect(ascPrices).toEqual([...ascPrices].sort((a, b) => a - b));
 
     const desc = await request(app).get('/api/v1/products?sort=price-desc');
     expect(desc.status).toBe(200);
-    const descPrices = desc.body.data.map((p) => p.price);
+    const descPrices = desc.body.data.map(effectivePrice);
     expect(descPrices).toEqual([...descPrices].sort((a, b) => b - a));
 
     const trending = await request(app).get('/api/v1/products/trending?limit=3');
@@ -511,12 +514,12 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
   it('accepts client sort keys: price-low, price-high, best-selling, featured', async () => {
     const low = await request(app).get('/api/v1/products?sort=price-low&limit=50');
     expect(low.status).toBe(200);
-    const lowPrices = low.body.data.map((p) => p.price);
+    const lowPrices = low.body.data.map(effectivePrice);
     expect(lowPrices).toEqual([...lowPrices].sort((a, b) => a - b));
 
     const high = await request(app).get('/api/v1/products?sort=price-high&limit=50');
     expect(high.status).toBe(200);
-    const highPrices = high.body.data.map((p) => p.price);
+    const highPrices = high.body.data.map(effectivePrice);
     expect(highPrices).toEqual([...highPrices].sort((a, b) => b - a));
 
     const best = await request(app).get('/api/v1/products?sort=best-selling&limit=50');
@@ -537,7 +540,7 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
     const price = await request(app).get('/api/v1/products?minPrice=40&maxPrice=80&limit=50');
     expect(price.status).toBe(200);
     expect(price.body.data.length).toBeGreaterThan(0);
-    expect(price.body.data.every((p) => p.price >= 40 && p.price <= 80)).toBe(true);
+    expect(price.body.data.every((p) => effectivePrice(p) >= 40 && effectivePrice(p) <= 80)).toBe(true);
     expect((await request(app).get('/api/v1/products?minPrice=90&maxPrice=10')).status).toBe(400);
 
     const rating = await request(app).get('/api/v1/products?rating=4.5&limit=50');
@@ -556,7 +559,7 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
     const none = await request(app).get('/api/v1/products?fileType=.nonexistentext');
     expect(none.status).toBe(200);
     expect(none.body.data).toHaveLength(0);
-    expect(none.body.meta).toEqual({ page: 1, limit: 20, total: 0, totalPages: 1 });
+    expect(none.body.meta).toMatchObject({ page: 1, limit: 20, total: 0, totalPages: 1 });
 
     const all = await request(app).get('/api/v1/products?category=all&limit=1');
     expect(all.status).toBe(200);
@@ -575,7 +578,7 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
     for (const path of ['/api/v1/products?limit=50', '/api/v1/products?q=Zeta', '/api/v1/products/featured', '/api/v1/products/trending?limit=50']) {
       const res = await request(app).get(path);
       expect(res.status).toBe(200);
-      expect(res.body.meta).toEqual(
+      expect(res.body.meta).toMatchObject(
         expect.objectContaining({ page: expect.any(Number), limit: expect.any(Number), total: expect.any(Number), totalPages: expect.any(Number) }),
       );
       expect(res.body.data.some((p) => p.id === draft.body.data.id)).toBe(false);
@@ -597,7 +600,7 @@ describe('Public search, filters, sorting, featured/trending & pagination', () =
 
     const byId = await request(app).get(`/api/v1/products/${product.id}/reviews`);
     expect(byId.status).toBe(200);
-    expect(byId.body.meta).toEqual(expect.objectContaining({ page: 1, total: expect.any(Number) }));
+    expect(byId.body.meta).toMatchObject(expect.objectContaining({ page: 1, total: expect.any(Number) }));
 
     const bySlug = await request(app).get(`/api/v1/products/${product.slug}/reviews`);
     expect(bySlug.status).toBe(400);

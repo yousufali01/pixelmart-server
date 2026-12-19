@@ -55,7 +55,18 @@ describe('pagination', () => {
   });
 
   it('builds meta with ceil-ed totalPages', () => {
-    expect(buildMeta(45, { page: 1, limit: 20 })).toEqual({ page: 1, limit: 20, total: 45, totalPages: 3 });
+    expect(buildMeta(45, { page: 1, limit: 20 })).toEqual({
+      page: 1,
+      limit: 20,
+      total: 45,
+      totalPages: 3,
+      currentPage: 1,
+      pageSize: 20,
+      totalResults: 45,
+      hasNextPage: true,
+      hasPrevPage: false,
+    });
+    expect(buildMeta(45, { page: 3, limit: 20 })).toMatchObject({ hasNextPage: false, hasPrevPage: true });
     expect(buildMeta(0, { page: 1, limit: 20 }).totalPages).toBe(1);
   });
 });

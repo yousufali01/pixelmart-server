@@ -23,8 +23,9 @@ import { slugify } from '../utils/slug.js';
 
 const SORT_MAP = {
   newest: { createdAt: -1, _id: -1 },
-  'price-asc': { price: 1, createdAt: -1, _id: -1 },
-  'price-desc': { price: -1, createdAt: -1, _id: -1 },
+  // _effectivePrice = salePrice when set, else price (what checkout charges); added in the catalog pipeline.
+  'price-asc': { _effectivePrice: 1, createdAt: -1, _id: -1 },
+  'price-desc': { _effectivePrice: -1, createdAt: -1, _id: -1 },
   popular: { 'stats.salesCount': -1, createdAt: -1, _id: -1 },
   rating: { 'rating.avg': -1, 'rating.count': -1, createdAt: -1, _id: -1 },
   featured: { isFeatured: -1, 'stats.salesCount': -1, createdAt: -1, _id: -1 },
@@ -33,6 +34,14 @@ const SORT_MAP = {
 SORT_MAP['price-low'] = SORT_MAP['price-asc'];
 SORT_MAP['price-high'] = SORT_MAP['price-desc'];
 SORT_MAP['best-selling'] = SORT_MAP.popular;
+
+/** SORT_MAP for plain find() lists (no pipeline): list price instead of the computed effective price. */
+function findSort(key) {
+  const sort = SORT_MAP[key] ?? SORT_MAP.newest;
+  if (!('_effectivePrice' in sort)) return sort;
+  const { _effectivePrice: dir, ...rest } = sort;
+  return { price: dir, ...rest };
+}
 
 /** Every sort key the catalog accepts (canonical + aliases) — shared with validators. */
 export const PRODUCT_SORT_KEYS = Object.freeze(Object.keys(SORT_MAP));
@@ -46,15 +55,28 @@ function escapeRegex(value) {
  * A type matches a file extension (`fig` → `*.fig`) or a MIME type fragment
  * (`zip` → `application/zip`).
  */
+/** Extensions that mean the same file type. */
+const FILE_TYPE_ALIASES = { jpg: ['jpg', 'jpeg'], jpeg: ['jpg', 'jpeg'], tif: ['tif', 'tiff'], tiff: ['tif', 'tiff'], htm: ['htm', 'html'], html: ['htm', 'html'] };
+
+/**
+ * Products with at least one file of the requested type(s), matched on the
+ * file extension. The MIME type is only consulted for files without an
+ * extension (so `zip` never matches .gz, and `pdf` never matches an .ai file).
+ */
 function buildFileTypeClause(fileTypes = []) {
-  const clauses = fileTypes.flatMap((type) => {
-    const safe = escapeRegex(type.replace(/^\./, ''));
-    return [
-      { 'files.fileName': { $regex: `\\.${safe}$`, $options: 'i' } },
-      { 'files.mimeType': { $regex: safe, $options: 'i' } },
-    ];
-  });
-  return clauses.length > 0 ? { $or: clauses } : null;
+  const exts = [...new Set(fileTypes.flatMap((t) => FILE_TYPE_ALIASES[t.replace(/^\./, '')] ?? [t.replace(/^\./, '')]))];
+  if (exts.length === 0) return null;
+  const alt = exts.map(escapeRegex).join('|');
+  return {
+    files: {
+      $elemMatch: {
+        $or: [
+          { fileName: { $regex: `\\.(${alt})$`, $options: 'i' } },
+          { fileName: { $not: /\.[a-z0-9]+$/i }, mimeType: { $regex: `/(x-)?(${alt})$`, $options: 'i' } },
+        ],
+      },
+    },
+  };
 }
 
 function summarizeFiles(files = []) {
@@ -187,20 +209,61 @@ async function resolveProductSlug(title, explicitSlug) {
   return `${base}-${Date.now().toString(36)}`;
 }
 
+/** Search terms: up to 8 distinct words, each at most 40 characters. */
+function searchTerms(q) {
+  return [...new Set(String(q || '').toLowerCase().split(/\s+/).filter(Boolean))].slice(0, 8).map((w) => w.slice(0, 40));
+}
+
+/**
+ * Partial, case-insensitive search: every word must appear in the title, the
+ * description or a tag ("ico pack" finds "3D Icon Pack").
+ */
+function buildSearchClause(q) {
+  const words = searchTerms(q);
+  if (words.length === 0) return null;
+  return {
+    $and: words.map((word) => {
+      const rx = new RegExp(escapeRegex(word), 'i');
+      return { $or: [{ title: rx }, { description: rx }, { tags: rx }] };
+    }),
+  };
+}
+
+/** Relevance for the default sort of a search: phrase in title > word in title > tag > description. */
+function relevanceStage(q) {
+  const words = searchTerms(q);
+  const phrase = escapeRegex(String(q).trim());
+  const inTitle = (re) => ({ $cond: [{ $regexMatch: { input: '$title', regex: re, options: 'i' } }, 1, 0] });
+  const inDesc = (re) => ({ $cond: [{ $regexMatch: { input: { $ifNull: ['$description', ''] }, regex: re, options: 'i' } }, 1, 0] });
+  const inTags = (re) => ({
+    $cond: [
+      { $anyElementTrue: [{ $map: { input: { $ifNull: ['$tags', []] }, as: 't', in: { $regexMatch: { input: '$$t', regex: re, options: 'i' } } } }] },
+      1,
+      0,
+    ],
+  });
+  const terms = [{ $multiply: [6, inTitle(phrase)] }];
+  for (const w of words) {
+    const re = escapeRegex(w);
+    terms.push({ $multiply: [3, inTitle(re)] }, { $multiply: [2, inTags(re)] }, inDesc(re));
+  }
+  return { $addFields: { _relevance: { $add: terms } } };
+}
+
 function buildPublicFilter(query) {
   const filter = { status: 'approved' };
+  const and = [];
   if (query.category) filter.category = query.category;
   if (query.tag) filter.tags = query.tag;
   if (query.featured !== undefined) filter.isFeatured = query.featured;
-  if (query.min !== undefined || query.max !== undefined) {
-    filter.price = {};
-    if (query.min !== undefined) filter.price.$gte = query.min;
-    if (query.max !== undefined) filter.price.$lte = query.max;
-  }
+  // Price range is applied on the effective price in listPublicProducts (see priceStages).
   if (query.minRating !== undefined) filter['rating.avg'] = { $gte: query.minRating };
+  // File type and search both use $or, so each goes in its own $and branch.
   const fileTypeClause = buildFileTypeClause(query.fileType);
-  if (fileTypeClause) Object.assign(filter, fileTypeClause);
-  if (query.q) filter.$text = { $search: query.q };
+  if (fileTypeClause) and.push(fileTypeClause);
+  const searchClause = buildSearchClause(query.q);
+  if (searchClause) and.push(searchClause);
+  if (and.length > 0) filter.$and = and;
   // Applied last so no query parameter can widen the public catalog beyond approved products.
   filter.status = 'approved';
   return filter;
@@ -228,20 +291,32 @@ export async function listPublicProducts(query = {}) {
   const filter = buildPublicFilter(query);
   const pagination = getPagination(query);
 
-  const sort = query.sort
-    ? SORT_MAP[query.sort] ?? SORT_MAP.newest
-    : query.q
-      ? { score: { $meta: 'textScore' }, createdAt: -1, _id: -1 }
-      : SORT_MAP.newest;
+  // A search without an explicit sort is ranked by relevance; otherwise the chosen sort wins.
+  const byRelevance = Boolean(query.q) && !query.sort && searchTerms(query.q).length > 0;
+  const sort = byRelevance ? { _relevance: -1, ...SORT_MAP.popular } : SORT_MAP[query.sort] ?? SORT_MAP.newest;
 
-  const findQuery = Product.find(filter, query.q && !query.sort ? { score: { $meta: 'textScore' } } : undefined)
-    .sort(sort)
-    .skip(pagination.skip)
-    .limit(pagination.limit)
-    .lean();
+  const price = {};
+  if (query.min !== undefined) price.$gte = query.min;
+  if (query.max !== undefined) price.$lte = query.max;
 
-  const [docs, total] = await Promise.all([findQuery, Product.countDocuments(filter)]);
-  return { items: await toPublicProductsWithSellers(docs), meta: buildMeta(total, pagination) };
+  const [result] = await Product.aggregate([
+    { $match: filter },
+    { $addFields: { _effectivePrice: { $ifNull: ['$salePrice', '$price'] } } },
+    ...(Object.keys(price).length > 0 ? [{ $match: { _effectivePrice: price } }] : []),
+    ...(byRelevance ? [relevanceStage(query.q)] : []),
+    {
+      $facet: {
+        items: [{ $sort: sort }, { $skip: pagination.skip }, { $limit: pagination.limit }, { $project: { _relevance: 0, _effectivePrice: 0 } }],
+        total: [{ $count: 'n' }],
+      },
+    },
+  ]);
+  const total = result?.total?.[0]?.n ?? 0;
+  const appliedSort = byRelevance ? 'relevance' : query.sort ?? 'newest';
+  return {
+    items: await toPublicProductsWithSellers(result?.items ?? []),
+    meta: { ...buildMeta(total, pagination), sort: appliedSort },
+  };
 }
 
 /** Public featured approved products. */
@@ -579,7 +654,7 @@ export async function listAdminProducts(query = {}) {
   if (query.q) filter.$text = { $search: query.q };
 
   const pagination = getPagination(query);
-  const sort = query.sort ? SORT_MAP[query.sort] : SORT_MAP.newest;
+  const sort = query.sort ? findSort(query.sort) : SORT_MAP.newest;
 
   const countFilter = { ...filter };
   delete countFilter.status;

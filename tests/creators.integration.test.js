@@ -87,7 +87,7 @@ describe('Public featured creators API (/api/v1/creators)', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.meta).toEqual({ page: 1, limit: 6, total: 3, totalPages: 1 });
+    expect(res.body.meta).toMatchObject({ page: 1, limit: 6, total: 3, totalPages: 1 });
 
     const creators = res.body.data;
     expect(creators.map((c) => c.shopSlug)).toEqual(['beta-shop', 'alpha-shop', 'gamma-shop']);
@@ -118,6 +118,6 @@ describe('Public featured creators API (/api/v1/creators)', () => {
     expect(res.status).toBe(200);
     expect(res.body.data).toHaveLength(2);
     expect(res.body.data.map((c) => c.shopSlug)).toEqual(['beta-shop', 'alpha-shop']);
-    expect(res.body.meta).toEqual({ page: 1, limit: 2, total: 3, totalPages: 2 });
+    expect(res.body.meta).toMatchObject({ page: 1, limit: 2, total: 3, totalPages: 2 });
   });
 });

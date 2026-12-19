@@ -75,7 +75,7 @@ describe('Public recent product reviews API (/api/v1/reviews/recent)', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.meta).toEqual({ page: 1, limit: 6, total: 2, totalPages: 1 });
+    expect(res.body.meta).toMatchObject({ page: 1, limit: 6, total: 2, totalPages: 1 });
 
     const reviews = res.body.data;
     expect(reviews.map((r) => r.id)).toEqual([String(newestReview._id), String(olderReview._id)]);
@@ -107,6 +107,6 @@ describe('Public recent product reviews API (/api/v1/reviews/recent)', () => {
     expect(res.status).toBe(200);
     expect(res.body.data).toHaveLength(1);
     expect(res.body.data[0].id).toBe(String(newestReview._id));
-    expect(res.body.meta).toEqual({ page: 1, limit: 1, total: 2, totalPages: 2 });
+    expect(res.body.meta).toMatchObject({ page: 1, limit: 1, total: 2, totalPages: 2 });
   });
 });
