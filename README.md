@@ -42,7 +42,10 @@ See `.env.example` for all supported variables:
   - **Submission rules:** products are created as `pending_review` (or `draft`) and need at least one digital file unless saved as a draft; only an admin who is not the seller can approve; editing an approved product sends it back to `pending_review`.
   - **R2 bucket CORS:** allow `PUT` with the `Content-Type` header from the client origin(s) on both buckets so browsers can upload directly.
 - **Stripe:** `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`
-- **AI Recommendations:** `AI_PROVIDER` (`keyword` | `embedding` | `llm`), `AI_API_KEY`, `AI_API_BASE_URL`, `AI_MODEL`, `AI_TIMEOUT_MS`
+- **AI Recommendations:** `AI_PROVIDER` (`keyword` | `gemini` | `llm` | `embedding`), `AI_API_KEY` (or `GEMINI_API_KEY`), `AI_API_BASE_URL`, `AI_MODEL`, `AI_EMBEDDING_MODEL`, `AI_TIMEOUT_MS`, `AI_CACHE_TTL_MS`, `AI_RATE_LIMIT_MAX`
+  - For Gemini: `AI_PROVIDER=gemini` plus a Gemini API key from Google AI Studio in `AI_API_KEY`; base URL and model have defaults (`gemini-2.5-flash`).
+  - `GET /api/v1/recommendations/ai?query=…&limit=…` (query 2–300 chars, limit 1–20). The model only sees approved products under short keys (`p1…`), its picks are mapped back and re-checked, and it may return none. Response `data`: `{ strategy, aiUsed, fallbackUsed, query, summary, items[] }`; each item is a public product plus `reason`.
+  - Any provider failure (timeout, HTTP error, invalid output) returns keyword results with `fallbackUsed: true` and no provider details. Keys are read only on the server and never logged or returned.
 
 ### 3. Create indexes & seed demo data
 ```bash

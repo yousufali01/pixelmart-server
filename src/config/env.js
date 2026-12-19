@@ -88,12 +88,17 @@ const envSchema = z.object({
   STRIPE_SUCCESS_URL: z.string().default(''),
   STRIPE_CANCEL_URL: z.string().default(''),
 
-  // AI recommendations — keyword strategy is the keyless default (§7)
-  AI_PROVIDER: z.enum(['keyword', 'embedding', 'llm']).default('keyword'),
+  // AI recommendations — keyword strategy is the keyless default (§7).
+  // gemini = Google Gemini API (generateContent); llm = any OpenAI-compatible /chat/completions;
+  // embedding = OpenAI-compatible /embeddings. Keys are read here only and never sent to clients.
+  AI_PROVIDER: z.enum(['keyword', 'gemini', 'llm', 'embedding']).default('keyword'),
   AI_API_KEY: z.string().default(''),
-  AI_API_BASE_URL: z.string().default('https://api.openai.com/v1'),
-  AI_MODEL: z.string().default('gpt-4o-mini'),
+  GEMINI_API_KEY: z.string().default(''), // alias accepted when AI_PROVIDER=gemini
+  AI_API_BASE_URL: z.string().default(''), // default per provider (see recommendService)
+  AI_MODEL: z.string().default(''), // default per provider: gemini-2.5-flash / gpt-4o-mini
+  AI_EMBEDDING_MODEL: z.string().default('text-embedding-3-small'),
   AI_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(8000),
+  AI_CACHE_TTL_MS: z.coerce.number().int().min(0).max(3_600_000).default(300_000),
 
   // Google OAuth (Better Auth socialProviders.google)
   GOOGLE_CLIENT_ID: z.string().default(''),

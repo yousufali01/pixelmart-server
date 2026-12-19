@@ -165,20 +165,21 @@ describe('AI Recommendations — LLM & Embedding Providers (ID validation + Fall
     let capturedAuthHeader;
     setAiFetch(async (_url, init) => {
       capturedAuthHeader = init.headers.Authorization;
-      const fakeObjectId = new mongoose.Types.ObjectId().toHexString();
+      // The model only sees short catalog keys (p1…pN), never database ids.
+      const { catalog } = JSON.parse(JSON.parse(init.body).messages[1].content);
+      const keyOf = (title) => catalog.find((c) => c.title === title)?.key;
       return new Response(
         JSON.stringify({
           choices: [
             {
               message: {
                 content: JSON.stringify({
-                  productIds: [
-                    approvedSaasKit.id,
-                    fakeObjectId, // invented/hallucinated ID -> must be dropped
-                    draftProduct.id, // unapproved draft ID -> must be dropped
-                    'not-an-object-id', // malformed -> must be dropped
-                    approvedUiKit.id,
-                    approvedSaasKit.id, // duplicate -> must be deduplicated
+                  recommendations: [
+                    { key: keyOf(approvedSaasKit.title), reason: 'Billing starter' },
+                    { key: 'p999', reason: 'invented key -> must be dropped' },
+                    { key: approvedUiKit.id, reason: 'raw database id -> must be dropped' },
+                    { key: keyOf(approvedUiKit.title), reason: 'Figma kit' },
+                    { key: keyOf(approvedSaasKit.title), reason: 'duplicate -> must be dropped' },
                   ],
                 }),
               },
