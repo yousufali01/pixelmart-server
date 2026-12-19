@@ -27,21 +27,30 @@ const fromCents = (cents) => Math.round(cents) / 100;
  * Payment as shown to admins. Raw Stripe events, checkout URLs and the
  * internal refund lock are never returned.
  */
+/** Last 4 characters of a Stripe id, e.g. `pi_…a1B2`; enough to match it in the Stripe Dashboard. */
+export function maskStripeId(id) {
+  if (!id) return null;
+  const s = String(id);
+  const prefix = s.includes('_') ? s.slice(0, s.indexOf('_') + 1) : '';
+  return `${prefix}…${s.slice(-4)}`;
+}
+
 export function sanitizePayment(doc) {
   return {
     id: String(doc._id),
     orderId: String(doc.orderId),
     buyerId: String(doc.buyerId),
     provider: doc.provider,
-    stripeCheckoutSessionId: doc.stripeCheckoutSessionId,
-    stripePaymentIntentId: doc.stripePaymentIntentId ?? null,
+    // Full Stripe identifiers are never sent to the browser; masked references only.
+    checkoutRef: maskStripeId(doc.stripeCheckoutSessionId),
+    paymentIntentRef: maskStripeId(doc.stripePaymentIntentId),
     amount: doc.amount,
     currency: doc.currency ?? 'USD',
     status: doc.status,
     commission: doc.commission,
     refund: doc.refund ?? null,
     refunds: (doc.refunds || []).map((r) => ({
-      stripeRefundId: r.stripeRefundId ?? null,
+      refundRef: maskStripeId(r.stripeRefundId),
       amount: r.amount,
       reason: r.reason ?? '',
       source: r.source,

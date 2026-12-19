@@ -1,6 +1,8 @@
 import { fromNodeHeaders } from 'better-auth/node';
 import { tryGetAuth } from './betterAuth.js';
 import { verifyAccessToken } from './jwt.js';
+import mongoose from 'mongoose';
+import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
 
 /**
@@ -24,7 +26,18 @@ export async function resolveAuth(req) {
     const token = header.replace(/^Bearer\s*/i, '').trim();
     const payload = verifyAccessToken(token); // throws 401
     if (payload.status === 'suspended') throw ApiError.forbidden('Account suspended');
-    return { via: 'jwt', userId: payload.sub, role: payload.role || 'buyer', status: payload.status || 'active' };
+    // Access tokens live up to JWT_ACCESS_TTL: re-read role/status so a block or
+    // demotion takes effect immediately, not when the token expires.
+    let role = payload.role || 'buyer';
+    let status = payload.status || 'active';
+    if (mongoose.connection.readyState === 1 && mongoose.isValidObjectId(payload.sub)) {
+      const current = await User.findById(payload.sub, { role: 1, status: 1 }).lean();
+      if (!current) throw ApiError.unauthorized('Account no longer exists');
+      if (current.status === 'suspended') throw ApiError.forbidden('Account suspended');
+      role = current.role || 'buyer';
+      status = current.status || 'active';
+    }
+    return { via: 'jwt', userId: payload.sub, role, status };
   }
 
   const auth = tryGetAuth();

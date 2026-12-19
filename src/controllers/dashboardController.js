@@ -1,5 +1,5 @@
 import * as dashboardService from '../services/dashboardService.js';
-import { sellerDashboardQuerySchema, adminStatsQuerySchema } from '../validators/dashboardValidators.js';
+import { sellerDashboardQuerySchema, adminStatsQuerySchema, adminDashboardQuerySchema } from '../validators/dashboardValidators.js';
 import { ok } from '../utils/response.js';
 
 /** GET /v1/dashboard/buyer — buyer purchase & download summary. */
@@ -17,7 +17,8 @@ export async function seller(req, res) {
 
 /** GET /v1/dashboard/admin — platform-wide live aggregations. */
 export async function admin(req, res) {
-  const data = await dashboardService.getAdminDashboard();
+  const query = adminDashboardQuerySchema.parse(req.query);
+  const data = await dashboardService.getAdminDashboard(query);
   return ok(res, data);
 }
 

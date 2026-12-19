@@ -28,6 +28,17 @@ const reviewSchema = new mongoose.Schema(
       enum: ['published', 'hidden'],
       default: 'published',
     },
+    // Last admin moderation decision (hide / republish) and why.
+    moderation: {
+      type: {
+        action: { type: String, enum: ['hidden', 'published'] },
+        reason: { type: String, default: '' },
+        by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        at: { type: Date },
+      },
+      default: null,
+      _id: false,
+    },
   },
   { timestamps: true, collection: 'reviews', autoIndex: false },
 );

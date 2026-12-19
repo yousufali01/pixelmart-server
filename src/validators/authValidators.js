@@ -36,9 +36,14 @@ export const adminUserUpdateSchema = z
   .object({
     role: z.enum(['buyer', 'seller', 'admin']).optional(),
     status: z.enum(['active', 'suspended']).optional(),
+    // Alias used by the admin UI: blocked=true → suspended, false → active.
+    blocked: z.boolean().optional(),
+    reason: z.string().trim().max(500).optional(),
   })
+  .strict()
+  .transform(({ blocked, ...rest }) => (blocked === undefined || rest.status !== undefined ? rest : { ...rest, status: blocked ? 'suspended' : 'active' }))
   .refine((value) => value.role !== undefined || value.status !== undefined, {
-    message: 'Provide at least one of: role, status',
+    message: 'Provide at least one of: role, status (or blocked)',
   });
 
 /** GET /v1/admin/users — search, filter role/status, paginate. */

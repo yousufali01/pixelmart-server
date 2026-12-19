@@ -297,7 +297,9 @@ describe('Successful payment', () => {
     expect(JSON.stringify(mine.body)).not.toMatch(/pi_test_|cs_test_|checkout\.stripe\.com/);
     expect((await request(app).get(`/api/v1/payments/${payment._id}`).set(bearer(otherBuyer.token))).status).toBe(403);
     const asAdmin = await request(app).get(`/api/v1/payments/${payment._id}`).set(bearer(admin.token));
-    expect(asAdmin.body.data.stripePaymentIntentId).toBe(payment.stripePaymentIntentId);
+    // Admins get masked references only, never the full Stripe ids
+    expect(asAdmin.body.data.paymentIntentRef).toBe(`pi_…${payment.stripePaymentIntentId.slice(-4)}`);
+    expect(JSON.stringify(asAdmin.body)).not.toContain(payment.stripePaymentIntentId);
     expect(asAdmin.body.data).not.toHaveProperty('rawEvents');
     expect(asAdmin.body.data).not.toHaveProperty('checkoutUrl');
 

@@ -80,6 +80,7 @@ export const INDEX_SPECS = {
     { keys: { needsReview: 1, createdAt: -1 }, options: { name: 'idx_payment_needs_review' } },
   ],
   stripe_events: [{ keys: { createdAt: 1 }, options: { name: 'idx_stripe_event_created' } }],
+  moderation_logs: [{ keys: { targetType: 1, targetId: 1, createdAt: -1 }, options: { name: 'idx_moderation_target' } }],
   reviews: [
     // one review per purchased item (DATABASE_SCHEMA.md §6)
     { keys: { productId: 1, buyerId: 1, orderId: 1 }, options: { unique: true, name: 'uniq_review_per_purchase' } },

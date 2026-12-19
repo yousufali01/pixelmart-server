@@ -58,16 +58,56 @@ export async function getApplicationById(id) {
   return SellerApplication.findById(id).lean();
 }
 
-/** Admin queue: filter by status, newest first, paginated. */
-export async function listApplications({ status, ...query } = {}) {
+/**
+ * Admin queue item: applicant identity plus the application itself. The ID
+ * document URL is deliberately left out of the list (open a single application
+ * to see it).
+ */
+function toQueueItem(app, applicant) {
+  return {
+    id: String(app._id),
+    applicant: applicant
+      ? { id: String(applicant._id), name: applicant.name ?? '', email: applicant.email ?? '', status: applicant.status ?? 'active', role: applicant.role ?? 'buyer' }
+      : { id: String(app.applicantId), name: '', email: '', status: 'deleted', role: null },
+    shopName: app.shopName,
+    shopSlug: app.shopSlug,
+    bio: app.bio,
+    category: app.category,
+    portfolioUrls: app.portfolioUrls ?? [],
+    hasIdDocument: Boolean(app.idDocumentUrl),
+    status: app.status,
+    adminNote: app.adminNote ?? '',
+    reviewedAt: app.reviewedAt ?? null,
+    createdAt: app.createdAt ?? null,
+    updatedAt: app.updatedAt ?? null,
+  };
+}
+
+/** Admin queue: filter by status (and applicant/shop search), newest first, paginated. */
+export async function listApplications({ status, q, ...query } = {}) {
   const filter = {};
   if (status) filter.status = status;
+  if (q) {
+    const rx = new RegExp(String(q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const applicantIds = await User.find({ $or: [{ name: rx }, { email: rx }] }).distinct('_id');
+    filter.$or = [{ shopName: rx }, { shopSlug: rx }, { applicantId: { $in: applicantIds } }];
+  }
   const pagination = getPagination(query);
-  const [items, total] = await Promise.all([
+  const [docs, total, counts] = await Promise.all([
     SellerApplication.find(filter).sort({ createdAt: -1 }).skip(pagination.skip).limit(pagination.limit).lean(),
     SellerApplication.countDocuments(filter),
+    SellerApplication.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]),
   ]);
-  return { items, meta: buildMeta(total, pagination) };
+  const applicants = docs.length
+    ? await User.find({ _id: { $in: docs.map((d) => d.applicantId) } }, { name: 1, email: 1, status: 1, role: 1 }).lean()
+    : [];
+  const byId = new Map(applicants.map((u) => [String(u._id), u]));
+  const statusCounts = { pending: 0, approved: 0, rejected: 0, withdrawn: 0 };
+  for (const c of counts) if (c._id in statusCounts) statusCounts[c._id] = c.n;
+  return {
+    items: docs.map((d) => toQueueItem(d, byId.get(String(d.applicantId)))),
+    meta: { ...buildMeta(total, pagination), statusCounts },
+  };
 }
 
 /**

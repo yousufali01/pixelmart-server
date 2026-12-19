@@ -8,6 +8,7 @@ import { User } from '../models/User.js';
 import { sanitizeOrder } from './orderService.js';
 import { itemDownloadState } from './downloadService.js';
 import { REVIEWABLE_ORDER_STATUSES } from './reviewService.js';
+import { PLATFORM_COMMISSION_RATE } from './paymentService.js';
 
 function roundMoney(value) {
   return Math.round((Number(value) || 0) * 100) / 100;
@@ -361,8 +362,21 @@ export async function getSellerDashboard(sellerId, { days = 30, months = 12 } = 
  * Admin Dashboard — live MongoDB aggregations across users, products, orders,
  * payments, seller applications, and reviews.
  */
-export async function getAdminDashboard() {
-  const [userAgg, productAgg, orderAgg, paymentAgg, pendingApps, hiddenReviews, paymentsNeedingReview] = await Promise.all([
+/** Zero-filled 'YYYY-MM' keys for the last `months` UTC months, oldest first. */
+function monthKeys(months) {
+  const now = new Date();
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1), 1));
+  const keys = [];
+  for (let i = 0; i < months; i += 1) {
+    const d = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + i, 1));
+    keys.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
+  }
+  return { start, keys };
+}
+
+export async function getAdminDashboard({ months = 12 } = {}) {
+  const { start: monthsStart, keys: monthList } = monthKeys(months);
+  const [userAgg, productAgg, orderAgg, paymentAgg, pendingApps, hiddenReviews, paymentsNeedingReview, monthlyUsers] = await Promise.all([
     User.aggregate([
       {
         $facet: {
@@ -409,6 +423,19 @@ export async function getAdminDashboard() {
             { $sort: { gross: -1 } },
             { $limit: 5 },
           ],
+          monthly: [
+            { $match: { status: { $in: SOLD_STATUSES } } },
+            { $match: { $expr: { $gte: [{ $ifNull: ['$paidAt', '$createdAt'] }, monthsStart] } } },
+            {
+              $group: {
+                _id: { $dateToString: { format: '%Y-%m', date: { $ifNull: ['$paidAt', '$createdAt'] } } },
+                orders: { $sum: 1 },
+                gmv: { $sum: kept('$total') },
+                commission: { $sum: kept('$platformFee') },
+                sellerNet: { $sum: kept('$sellerNet') },
+              },
+            },
+          ],
         },
       },
     ]),
@@ -426,6 +453,10 @@ export async function getAdminDashboard() {
     SellerApplication.countDocuments({ status: 'pending' }),
     Review.countDocuments({ status: 'hidden' }),
     Payment.countDocuments({ needsReview: true }),
+    User.aggregate([
+      { $match: { createdAt: { $gte: monthsStart } } },
+      { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$createdAt' } }, count: { $sum: 1 } } },
+    ]),
   ]);
 
   const usersFacet = userAgg[0] || { byRole: [], byStatus: [] };
@@ -504,7 +535,23 @@ export async function getAdminDashboard() {
     };
   });
 
+  const orderMonths = new Map((ordersFacet.monthly || []).map((m) => [m._id, m]));
+  const userMonths = new Map(monthlyUsers.map((m) => [m._id, m.count]));
+  const monthly = monthList.map((month) => {
+    const o = orderMonths.get(month);
+    return {
+      month,
+      orders: o?.orders ?? 0,
+      gmv: roundMoney(o?.gmv ?? 0),
+      commission: roundMoney(o?.commission ?? 0),
+      sellerNet: roundMoney(o?.sellerNet ?? 0),
+      newUsers: userMonths.get(month) ?? 0,
+    };
+  });
+
   return {
+    commission: { rate: PLATFORM_COMMISSION_RATE, percent: PLATFORM_COMMISSION_RATE * 100 },
+    monthly,
     users: {
       total: totalUsers,
       byRole: usersByRole,

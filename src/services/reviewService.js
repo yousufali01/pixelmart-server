@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Order } from '../models/Order.js';
 import { Product } from '../models/Product.js';
 import { Review } from '../models/Review.js';
+import { ModerationLog } from '../models/ModerationLog.js';
 import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
 import { getPagination, buildMeta } from '../utils/pagination.js';
@@ -31,11 +32,16 @@ export function sanitizeReview(doc, { buyerMap, productMap } = {}) {
         }
       : null,
     status: doc.status,
+    moderation: doc.moderation
+      ? { action: doc.moderation.action, reason: doc.moderation.reason ?? '', at: doc.moderation.at ?? null }
+      : null,
     createdAt: doc.createdAt ?? null,
     updatedAt: doc.updatedAt ?? null,
   };
   if (buyer) {
     result.buyer = { id: String(buyer._id), name: buyer.name, image: buyer.image ?? null };
+    // Email is only loaded for admin listings (includeBuyerEmail), never for public reviews.
+    if (buyer.email) result.buyer.email = buyer.email;
   }
   if (product) {
     result.product = {
@@ -48,14 +54,17 @@ export function sanitizeReview(doc, { buyerMap, productMap } = {}) {
   return result;
 }
 
-async function hydrateReviews(docs, { includeBuyer = true, includeProduct = false } = {}) {
+async function hydrateReviews(docs, { includeBuyer = true, includeProduct = false, includeBuyerEmail = false } = {}) {
   if (docs.length === 0) return [];
   const buyerIds = includeBuyer ? [...new Set(docs.map((d) => String(d.buyerId)))] : [];
   const productIds = includeProduct ? [...new Set(docs.map((d) => String(d.productId)))] : [];
 
   const [buyers, products] = await Promise.all([
     buyerIds.length > 0
-      ? User.find({ _id: { $in: buyerIds.map((id) => new mongoose.Types.ObjectId(id)) } }, 'name image').lean()
+      ? User.find(
+          { _id: { $in: buyerIds.map((id) => new mongoose.Types.ObjectId(id)) } },
+          includeBuyerEmail ? 'name image email' : 'name image',
+        ).lean()
       : [],
     productIds.length > 0
       ? Product.find(
@@ -367,10 +376,37 @@ export async function updateReview({ id, data }) {
   return hydrated;
 }
 
-/** Author or admin deletes a review and recomputes product rating. */
-export async function deleteReview(id) {
+/**
+ * Author or admin deletes a review and recomputes product rating. An admin
+ * deleting someone else's review must give a reason; it is kept, with a
+ * snapshot of the review, in `moderation_logs`.
+ */
+export async function deleteReview(id, { actorId = null, isAdmin = false, reason = '' } = {}) {
   const existing = await getRawReviewById(id);
   if (!existing) throw ApiError.notFound('Review not found');
+  const moderatedByAdmin = isAdmin && String(existing.buyerId) !== String(actorId);
+  if (moderatedByAdmin) {
+    if (reason.trim().length < 10) {
+      throw ApiError.badRequest('A moderation reason of at least 10 characters is required to delete a review');
+    }
+    await ModerationLog.create({
+      action: 'review.delete',
+      targetType: 'review',
+      targetId: existing._id,
+      adminId: new mongoose.Types.ObjectId(actorId),
+      reason: reason.trim(),
+      snapshot: {
+        productId: existing.productId,
+        buyerId: existing.buyerId,
+        orderId: existing.orderId,
+        rating: existing.rating,
+        title: existing.title,
+        comment: existing.comment,
+        status: existing.status,
+        createdAt: existing.createdAt,
+      },
+    });
+  }
 
   await Review.deleteOne({ _id: existing._id });
   await syncProductRating(existing.productId);
@@ -410,11 +446,21 @@ export async function replyToReview({ id, callerId, isAdmin = false, text }) {
 export async function listAdminReviews(query = {}) {
   const filter = {};
   if (query.status) filter.status = query.status;
+  if (query.rating) filter.rating = query.rating;
   if (query.productId) {
     if (!mongoose.isValidObjectId(query.productId)) {
       return { items: [], meta: buildMeta(0, getPagination(query)) };
     }
     filter.productId = new mongoose.Types.ObjectId(query.productId);
+  }
+  if (query.q) {
+    // Text in the review, or the buyer's name/email, or the product title.
+    const rx = new RegExp(String(query.q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const [buyerIds, productIds] = await Promise.all([
+      User.find({ $or: [{ name: rx }, { email: rx }] }).distinct('_id'),
+      Product.find({ title: rx }).distinct('_id'),
+    ]);
+    filter.$or = [{ title: rx }, { comment: rx }, { buyerId: { $in: buyerIds } }, { productId: { $in: productIds } }];
   }
 
   const pagination = getPagination(query);
@@ -423,18 +469,28 @@ export async function listAdminReviews(query = {}) {
     Review.countDocuments(filter),
   ]);
 
-  const items = await hydrateReviews(docs, { includeBuyer: true, includeProduct: true });
+  const items = await hydrateReviews(docs, { includeBuyer: true, includeProduct: true, includeBuyerEmail: true });
   return { items, meta: buildMeta(total, pagination) };
 }
 
-/** Admin hides or republishes a review and recomputes product rating. */
-export async function moderateReviewStatus({ id, status = 'hidden' }) {
+/** Admin hides or republishes a review (with a reason) and recomputes product rating. */
+export async function moderateReviewStatus({ id, status = 'hidden', reason = '', adminId = null }) {
   const existing = await getRawReviewById(id);
   if (!existing) throw ApiError.notFound('Review not found');
 
   const updated = await Review.findByIdAndUpdate(
     existing._id,
-    { $set: { status } },
+    {
+      $set: {
+        status,
+        moderation: {
+          action: status,
+          reason,
+          by: adminId && mongoose.isValidObjectId(adminId) ? new mongoose.Types.ObjectId(adminId) : null,
+          at: new Date(),
+        },
+      },
+    },
     { returnDocument: 'after' },
   ).lean();
 

@@ -30,6 +30,8 @@ export function publicProfile(user) {
     image: user.image ?? null,
     role: user.role ?? 'buyer',
     status: user.status ?? 'active',
+    blocked: user.status === 'suspended',
+    blockedAt: user.blockedAt ?? null,
     sellerProfile: parseJsonField(user.sellerProfile),
     stats: parseJsonField(user.stats),
     createdAt: user.createdAt ?? null,

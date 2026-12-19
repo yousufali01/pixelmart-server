@@ -23,7 +23,14 @@ export const createApplicationSchema = z
 
 /** POST /v1/seller-applications/:id/reject — admins must explain the rejection. */
 export const rejectApplicationSchema = z.object({
-  note: z.string().trim().min(3, 'Rejection note must be at least 3 characters').max(1000),
+  note: z
+    .string()
+    .trim()
+    .min(15, 'Rejection reason must be at least 15 characters')
+    .max(1000)
+    .refine((v) => v.split(/\s+/).filter((w) => /[a-z]{2,}/i.test(w)).length >= 3, {
+      message: 'Rejection reason must contain at least 3 words',
+    }),
 });
 
 /** POST /v1/seller-applications/:id/approve — note is optional context. */
@@ -34,6 +41,7 @@ export const approveApplicationSchema = z.object({
 /** GET /v1/seller-applications — admin queue filters. */
 export const listApplicationsQuerySchema = z.object({
   status: z.enum(['pending', 'approved', 'rejected', 'withdrawn']).optional(),
+  q: z.string().trim().max(100).optional(),
   page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(50).optional(),
 });

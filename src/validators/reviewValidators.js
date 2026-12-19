@@ -29,6 +29,12 @@ export const replyReviewSchema = z.object({
 
 export const moderateReviewSchema = z.object({
   status: z.enum(['hidden', 'published']).default('hidden'),
+  // Shown to admins in the review history; required for hiding and republishing alike.
+  reason: z.string().trim().min(10, 'Moderation reason must be at least 10 characters').max(500),
+});
+
+export const deleteReviewSchema = z.object({
+  reason: z.string().trim().max(500).default(''),
 });
 
 export const listProductReviewsQuerySchema = z.object({
@@ -43,6 +49,8 @@ export const listMyReviewsQuerySchema = z.object({
 export const adminReviewsQuerySchema = z.object({
   status: z.enum(['published', 'hidden']).optional(),
   productId: z.string().trim().max(64).optional(),
+  rating: z.coerce.number().int().min(1).max(5).optional(),
+  q: z.string().trim().max(100).optional(),
   ...paginationFields,
 });
 

@@ -7,6 +7,7 @@ import {
   listProductReviewsQuerySchema,
   listMyReviewsQuerySchema,
   adminReviewsQuerySchema,
+  deleteReviewSchema,
 } from '../validators/reviewValidators.js';
 import { ok, created } from '../utils/response.js';
 
@@ -50,7 +51,12 @@ export async function update(req, res) {
 
 /** DELETE /v1/reviews/:id — author or admin removes review. */
 export async function remove(req, res) {
-  const result = await reviewService.deleteReview(req.params.id);
+  const { reason } = deleteReviewSchema.parse({ reason: req.body?.reason ?? req.query?.reason ?? '' });
+  const result = await reviewService.deleteReview(req.params.id, {
+    actorId: req.auth.userId,
+    isAdmin: req.auth.role === 'admin',
+    reason,
+  });
   return ok(res, result);
 }
 
@@ -76,6 +82,11 @@ export async function listAdmin(req, res) {
 /** POST /v1/admin/reviews/:id/hide — admin hides or republishes a review. */
 export async function hideAdmin(req, res) {
   const body = moderateReviewSchema.parse(req.body ?? {});
-  const review = await reviewService.moderateReviewStatus({ id: req.params.id, status: body.status });
+  const review = await reviewService.moderateReviewStatus({
+    id: req.params.id,
+    status: body.status,
+    reason: body.reason,
+    adminId: req.auth.userId,
+  });
   return ok(res, review);
 }
