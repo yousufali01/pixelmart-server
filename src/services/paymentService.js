@@ -99,7 +99,7 @@ function withQuery(url, params) {
 /** Deployment hosts that serve this API, never the browser-facing checkout app. */
 function apiDeploymentHosts() {
   return new Set(
-    [process.env.VERCEL_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]
+    [env.API_PUBLIC_URL, process.env.VERCEL_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]
       .filter(Boolean)
       .map((host) => String(host).replace(/^https?:\/\//i, '').replace(/\/+$/, '').split('/')[0]),
   );
