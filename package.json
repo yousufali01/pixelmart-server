@@ -18,7 +18,8 @@
     "db:indexes": "node src/db/indexes.js",
     "db:indexes:check": "node src/db/indexes.js --dry-run",
     "db:sync-stats": "node src/db/syncStats.js",
-    "db:product-covers": "node src/db/productCovers.js"
+    "db:product-covers": "node src/db/productCovers.js",
+    "db:assign-creators": "node src/db/creatorAssignments.js"
   },
   "dependencies": {
     "@vercel/config": "^0.16.0",
