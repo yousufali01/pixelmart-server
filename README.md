@@ -46,9 +46,10 @@ See `.env.example` for all supported variables:
 
 ### 3. Create indexes & seed demo data
 ```bash
-npm run db:indexes
+npm run db:indexes  # safe to repeat; preview with npm run db:indexes:check
 npm run seed        # or: npm run seed:reset
 ```
+Production index setup, the index list and how statistics are aggregated: see [docs/DATABASE_INDEXES.md](docs/DATABASE_INDEXES.md).
 Demo accounts (password `Demo@1234`):
 - Admin: `admin@pixelmart.dev`
 - Sellers: `seller@pixelmart.dev`, `seller2@pixelmart.dev`

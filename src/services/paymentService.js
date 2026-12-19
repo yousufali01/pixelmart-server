@@ -9,6 +9,7 @@ import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
 import { logger } from '../utils/logger.js';
 import { runTransaction } from '../utils/transaction.js';
+import { syncStatsForOrder } from './salesStatsService.js';
 
 /** Platform commission on every sale; sellers receive the remaining 90%. */
 export const PLATFORM_COMMISSION_RATE = 0.1;
@@ -719,6 +720,8 @@ async function applyRefundTotal({ payment, refundedCents, dbSession, extraPaymen
       }
     : { $set: { status: 'partially_refunded', refundedAmount: fromCents(cents) } };
   await Order.updateOne({ _id: payment.orderId }, orderUpdate, { session: dbSession });
+  // Refunded sales leave best-selling / trending / profile totals.
+  await syncStatsForOrder(payment.orderId, { session: dbSession });
   return { fullRefund, cents };
 }
 

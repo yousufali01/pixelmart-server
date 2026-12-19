@@ -3,6 +3,7 @@ import { Order } from '../models/Order.js';
 import { Payment } from '../models/Payment.js';
 import { Product } from '../models/Product.js';
 import { Review } from '../models/Review.js';
+import { Category } from '../models/Category.js';
 import { SellerApplication } from '../models/SellerApplication.js';
 import { User } from '../models/User.js';
 import { sanitizeOrder } from './orderService.js';
@@ -586,6 +587,120 @@ export async function getAdminDashboard({ months = 12 } = {}) {
       hiddenReviews,
     },
     topSellers,
+    ...(await getPlatformInsights()),
+  };
+}
+
+/**
+ * Category distribution, product performance and rating summary — each one
+ * aggregation pipeline over verified records (sold orders net of refunds,
+ * published reviews), so nothing is loaded and summed in JavaScript.
+ */
+async function getPlatformInsights() {
+  const [catalogAgg, salesByCategory, topProducts, reviewAgg, categories] = await Promise.all([
+    Product.aggregate([{ $group: { _id: '$category', total: { $sum: 1 }, approved: { $sum: { $cond: [{ $eq: ['$status', 'approved'] }, 1, 0] } } } }]),
+    Order.aggregate([
+      { $match: { status: { $in: SOLD_STATUSES } } },
+      { $addFields: { _kept: KEPT_SHARE } },
+      { $unwind: '$items' },
+      { $lookup: { from: 'products', localField: 'items.productId', foreignField: '_id', as: '_p', pipeline: [{ $project: { category: 1 } }] } },
+      {
+        $group: {
+          _id: { $ifNull: [{ $first: '$_p.category' }, 'uncategorized'] },
+          unitsSold: { $sum: '$items.quantity' },
+          revenue: { $sum: { $multiply: ['$items.lineTotal', '$_kept'] } },
+        },
+      },
+    ]),
+    Order.aggregate([
+      { $match: { status: { $in: SOLD_STATUSES } } },
+      { $addFields: { _kept: KEPT_SHARE } },
+      { $unwind: '$items' },
+      {
+        $group: {
+          _id: '$items.productId',
+          title: { $first: '$items.title' },
+          slug: { $first: '$items.slug' },
+          sellerId: { $first: '$items.sellerId' },
+          orders: { $sum: 1 },
+          unitsSold: { $sum: '$items.quantity' },
+          revenue: { $sum: { $multiply: ['$items.lineTotal', '$_kept'] } },
+          commission: { $sum: { $multiply: ['$items.platformFee', '$_kept'] } },
+        },
+      },
+      { $sort: { unitsSold: -1, revenue: -1, _id: 1 } },
+      { $limit: 10 },
+      { $lookup: { from: 'products', localField: '_id', foreignField: '_id', as: '_p', pipeline: [{ $project: { rating: 1, category: 1, status: 1, thumbnailUrl: 1 } }] } },
+      { $set: { product: { $first: '$_p' } } },
+      { $project: { _p: 0 } },
+    ]),
+    Review.aggregate([
+      {
+        $facet: {
+          byStatus: [{ $group: { _id: '$status', count: { $sum: 1 } } }],
+          published: [
+            { $match: { status: 'published' } },
+            { $group: { _id: '$rating', count: { $sum: 1 } } },
+          ],
+        },
+      },
+    ]),
+    Category.find({}, { slug: 1, name: 1 }).lean(),
+  ]);
+
+  const names = new Map(categories.map((c) => [c.slug, c.name]));
+  const sales = new Map(salesByCategory.map((r) => [r._id, r]));
+  const slugs = new Set([...catalogAgg.map((r) => r._id), ...salesByCategory.map((r) => r._id)]);
+  const categoryDistribution = [...slugs]
+    .map((slug) => {
+      const c = catalogAgg.find((r) => r._id === slug);
+      return {
+        category: slug ?? 'uncategorized',
+        name: names.get(slug) ?? slug ?? 'Uncategorized',
+        products: c?.total ?? 0,
+        approvedProducts: c?.approved ?? 0,
+        unitsSold: sales.get(slug)?.unitsSold ?? 0,
+        revenue: roundMoney(sales.get(slug)?.revenue ?? 0),
+      };
+    })
+    .sort((a, b) => b.approvedProducts - a.approvedProducts || b.revenue - a.revenue || a.category.localeCompare(b.category));
+
+  const facet = reviewAgg[0] ?? { byStatus: [], published: [] };
+  const distribution = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+  let ratingSum = 0;
+  let publishedCount = 0;
+  for (const r of facet.published) {
+    if (r._id in distribution) distribution[r._id] = r.count;
+    ratingSum += r._id * r.count;
+    publishedCount += r.count;
+  }
+  const byStatus = { published: 0, hidden: 0 };
+  for (const r of facet.byStatus) if (r._id in byStatus) byStatus[r._id] = r.count;
+
+  return {
+    categoryDistribution,
+    productPerformance: topProducts.map((p) => ({
+      productId: String(p._id),
+      title: p.title,
+      slug: p.slug,
+      sellerId: String(p.sellerId),
+      category: p.product?.category ?? null,
+      status: p.product?.status ?? 'deleted',
+      thumbnailUrl: p.product?.thumbnailUrl ?? '',
+      orders: p.orders,
+      unitsSold: p.unitsSold,
+      revenue: roundMoney(p.revenue),
+      commission: roundMoney(p.commission),
+      rating: { avg: p.product?.rating?.avg ?? 0, count: p.product?.rating?.count ?? 0 },
+    })),
+    reviews: {
+      total: byStatus.published + byStatus.hidden,
+      published: byStatus.published,
+      hidden: byStatus.hidden,
+      // Average over published reviews only (hidden ones do not count toward ratings).
+      avgRating: publishedCount ? Math.round((ratingSum / publishedCount) * 100) / 100 : 0,
+      distribution,
+    },
   };
 }
 

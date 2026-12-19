@@ -43,8 +43,11 @@ describe('database foundation (integration)', () => {
 
     const first = await ensureIndexes();
     const second = await ensureIndexes(); // must not throw
-    expect(first).toHaveLength(expectedCount);
-    expect(second).toHaveLength(expectedCount);
+    // Every spec is either created or already present; the second run creates nothing.
+    expect(first.created.length + first.present.length).toBe(expectedCount);
+    expect(first.conflicts).toEqual([]);
+    expect(second.created).toEqual([]);
+    expect(second.present).toHaveLength(expectedCount);
 
     const userIndexes = await mongoose.connection.db.collection('users').listIndexes().toArray();
     expect(userIndexes.some((i) => i.key.email === 1 && i.unique === true)).toBe(true);
