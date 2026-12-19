@@ -17,7 +17,8 @@
     "seed:reset": "node src/seeds/seed.js --reset",
     "db:indexes": "node src/db/indexes.js",
     "db:indexes:check": "node src/db/indexes.js --dry-run",
-    "db:sync-stats": "node src/db/syncStats.js"
+    "db:sync-stats": "node src/db/syncStats.js",
+    "db:product-covers": "node src/db/productCovers.js"
   },
   "dependencies": {
     "@vercel/config": "^0.16.0",
