@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { requireAuth, requireOwnership } from '../../auth/guards.js';
+import { requireAuth, requireOwnership, requireRole } from '../../auth/guards.js';
 import { createCheckoutLimiter } from '../../middlewares/rateLimit.js';
 import { getRawPaymentById } from '../../services/paymentService.js';
 import * as paymentController from '../../controllers/paymentController.js';
@@ -18,7 +18,7 @@ const ownsPayment = requireOwnership(async (req) => {
 });
 
 router.post('/webhook', asyncHandler(paymentController.webhook));
-router.post('/checkout', checkoutLimiter, requireAuth, asyncHandler(paymentController.checkout));
+router.post('/checkout', checkoutLimiter, requireAuth, requireRole('buyer'), asyncHandler(paymentController.checkout));
 router.get('/session/:sessionId', requireAuth, asyncHandler(paymentController.getSessionStatus));
 router.get('/:id', requireAuth, ownsPayment, asyncHandler(paymentController.getById));
 

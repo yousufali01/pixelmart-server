@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { requireAuth, requireOwnership } from '../../auth/guards.js';
+import { requireAuth, requireOwnership, requireRole } from '../../auth/guards.js';
 import { getRawOrderById } from '../../services/orderService.js';
 import * as orderController from '../../controllers/orderController.js';
 
@@ -14,7 +14,8 @@ const ownsOrder = requireOwnership(async (req) => {
 
 router.use(requireAuth);
 
-router.post('/', asyncHandler(orderController.create));
+// Purchasing is buyer-only; order history stays readable for past purchases.
+router.post('/', requireRole('buyer'), asyncHandler(orderController.create));
 router.get('/', asyncHandler(orderController.listMine));
 router.get('/:id', ownsOrder, asyncHandler(orderController.getById));
 

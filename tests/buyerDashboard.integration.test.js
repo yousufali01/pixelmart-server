@@ -312,3 +312,29 @@ describe('Profile management', () => {
     expect((await request(app).patch('/api/v1/auth/me').send({ name: 'x' })).status).toBe(401);
   });
 });
+
+describe('buyer-only purchasing', () => {
+  it('rejects order and checkout creation by sellers, admins and guests', async () => {
+    const items = [{ productId: productX.id, quantity: 1 }];
+    const pending = await buy(buyerB, [productY], { pay: false });
+    for (const who of [seller, admin]) {
+      const order = await request(app).post('/api/v1/orders').set(bearer(who.token)).send({ items });
+      expect(order.status).toBe(403);
+      const checkout = await request(app).post('/api/v1/payments/checkout').set(bearer(who.token)).send({ orderId: String(pending._id) });
+      expect(checkout.status).toBe(403);
+    }
+    expect((await request(app).post('/api/v1/orders').send({ items })).status).toBe(401);
+    expect((await request(app).post('/api/v1/payments/checkout').send({ orderId: String(pending._id) })).status).toBe(401);
+    expect((await Order.findById(pending._id).lean()).status).toBe('pending');
+  });
+
+  it('reports monthly activity and recently accessed downloads from real records', async () => {
+    const order = await buy(buyerA, [productY]);
+    await Order.updateOne({ _id: order._id }, { $set: { 'downloads.0.lastDownloadedAt': new Date() } });
+    const data = await dashboard(buyerA);
+    expect(data.monthlyActivity).toHaveLength(12);
+    expect(data.monthlyActivity.at(-1).spent).toBeGreaterThanOrEqual(order.total);
+    expect(data.recentDownloads[0]).toMatchObject({ orderId: String(order._id), title: 'Nimbus Dashboard Kit' });
+    expect((await dashboard(buyerB)).recentDownloads).toEqual([]);
+  });
+});

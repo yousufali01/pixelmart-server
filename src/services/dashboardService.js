@@ -64,7 +64,7 @@ export async function getBuyerDashboard(buyerId) {
     // Purchased orders only (bounded per buyer), for per-item download and review state.
     Order.find(
       { buyerId: buyerObjId, status: { $in: PURCHASED } },
-      { orderNumber: 1, status: 1, items: 1, downloads: 1, paidAt: 1, createdAt: 1 },
+      { orderNumber: 1, status: 1, items: 1, downloads: 1, paidAt: 1, createdAt: 1, total: 1, refundedAmount: 1 },
     )
       .sort({ paidAt: -1, createdAt: -1, _id: -1 })
       .limit(500)
@@ -83,11 +83,31 @@ export async function getBuyerDashboard(buyerId) {
   let downloadableItems = 0;
   const purchasedItems = [];
   const reviewablePurchases = [];
+  const recentDownloads = [];
+  // UTC months, zero-filled, built from the same orders as the list above.
+  const activity = new Map(monthKeys(12).keys.map((month) => [month, { month, orders: 0, items: 0, spent: 0 }]));
   const reviewableSeen = new Set();
 
   for (const order of purchasedOrders) {
     const ents = new Map((order.downloads || []).map((d) => [String(d.itemId), d]));
+    const bucket = activity.get(new Date(order.paidAt ?? order.createdAt).toISOString().slice(0, 7));
+    if (bucket && SOLD_STATUSES.includes(order.status)) {
+      bucket.orders += 1;
+      bucket.items += order.items?.length ?? 0;
+    }
     for (const item of order.items || []) {
+      const lastDownloadedAt = ents.get(String(item._id))?.lastDownloadedAt;
+      if (lastDownloadedAt) {
+        recentDownloads.push({
+          orderId: String(order._id),
+          itemId: String(item._id),
+          productId: String(item.productId),
+          title: item.title,
+          slug: item.slug,
+          thumbnailUrl: item.thumbnailUrl ?? '',
+          lastDownloadedAt,
+        });
+      }
       const state = itemDownloadState(order, item, ents.get(String(item._id)));
       if (state.downloadable) {
         downloadableItems += 1;
@@ -128,6 +148,12 @@ export async function getBuyerDashboard(buyerId) {
     }
   }
 
+  // Net of refunds per month; fully refunded orders contribute nothing.
+  for (const order of purchasedOrders) {
+    const bucket = activity.get(new Date(order.paidAt ?? order.createdAt).toISOString().slice(0, 7));
+    if (bucket) bucket.spent = roundMoney(bucket.spent + (order.total ?? 0) - (order.refundedAmount ?? 0));
+  }
+
   return {
     // Orders that were paid and not fully refunded.
     totalPurchases: sum(SOLD_STATUSES, 'count'),
@@ -143,6 +169,8 @@ export async function getBuyerDashboard(buyerId) {
     refundedOrdersCount: statusMap.get('refunded')?.count ?? 0,
     recentPurchases: purchasedItems.filter((p) => p.orderStatus !== 'refunded').slice(0, 5),
     reviewablePurchases,
+    recentDownloads: recentDownloads.sort((a, b) => b.lastDownloadedAt - a.lastDownloadedAt).slice(0, 5),
+    monthlyActivity: [...activity.values()],
     recentOrders: recentOrdersDocs.map(sanitizeOrder),
     // Deprecated aliases kept for existing clients.
     ordersCount: sum(SOLD_STATUSES, 'count'),
