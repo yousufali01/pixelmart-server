@@ -84,6 +84,7 @@ export async function getBuyerDashboard(buyerId) {
   const purchasedItems = [];
   const reviewablePurchases = [];
   const recentDownloads = [];
+  let totalDownloads = 0;
   // UTC months, zero-filled, built from the same orders as the list above.
   const activity = new Map(monthKeys(12).keys.map((month) => [month, { month, orders: 0, items: 0, spent: 0 }]));
   const reviewableSeen = new Set();
@@ -96,6 +97,7 @@ export async function getBuyerDashboard(buyerId) {
       bucket.items += order.items?.length ?? 0;
     }
     for (const item of order.items || []) {
+      totalDownloads += ents.get(String(item._id))?.usedCount ?? 0;
       const lastDownloadedAt = ents.get(String(item._id))?.lastDownloadedAt;
       if (lastDownloadedAt) {
         recentDownloads.push({
@@ -162,6 +164,8 @@ export async function getBuyerDashboard(buyerId) {
     totalRefunded: roundMoney(sum(PURCHASED, 'refunded')),
     downloadableProductsCount: downloadableProducts.size,
     downloadableItemsCount: downloadableItems,
+    // Download links actually issued for this buyer's purchases.
+    totalDownloads,
     reviewsCount: reviews.length,
     ordersByStatus,
     totalOrdersAll: [...statusMap.values()].reduce((acc, row) => acc + row.count, 0),

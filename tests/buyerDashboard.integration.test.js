@@ -330,11 +330,15 @@ describe('buyer-only purchasing', () => {
 
   it('reports monthly activity and recently accessed downloads from real records', async () => {
     const order = await buy(buyerA, [productY]);
-    await Order.updateOne({ _id: order._id }, { $set: { 'downloads.0.lastDownloadedAt': new Date() } });
+    const before = (await dashboard(buyerA)).totalDownloads;
+    await Order.updateOne({ _id: order._id }, { $set: { 'downloads.0.lastDownloadedAt': new Date(), 'downloads.0.usedCount': 3 } });
     const data = await dashboard(buyerA);
     expect(data.monthlyActivity).toHaveLength(12);
     expect(data.monthlyActivity.at(-1).spent).toBeGreaterThanOrEqual(order.total);
     expect(data.recentDownloads[0]).toMatchObject({ orderId: String(order._id), title: 'Nimbus Dashboard Kit' });
-    expect((await dashboard(buyerB)).recentDownloads).toEqual([]);
+    expect(data.totalDownloads).toBe(before + 3);
+    const other = await dashboard(buyerB);
+    expect(other.recentDownloads).toEqual([]);
+    expect(other.totalDownloads).toBe(0);
   });
 });
